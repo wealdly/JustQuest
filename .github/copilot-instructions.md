@@ -1,6 +1,8 @@
 # JustQuest AI Agent Instructions
 
-**WoW Quest Automation Addon** | Lua (WoW API) | Interface 110205
+**WoW Quest Automation Addon** | Lua (WoW API) | Interfaces, version and load order: `JustQuest.toc`
+
+The contributor contract is [AGENTS.md](../AGENTS.md); it wins where this file differs.
 
 ## Architecture Overview
 
@@ -61,41 +63,35 @@ Services.CancelScheduled("QuestEngine_retry")
 |--------|----------|---------|
 | **Whitelist** | BYPASS safety → immediate select | Known-safe options to auto-select |
 | **Blacklist** | SKIP option (select next safe one) | Teleports, story skips, dangerous choices |
-| **Colored Text** | HALT automation | Any non-default colored text requires manual review |
 | **Repeat Protection** | Skip same option in TTL window | Prevents infinite loops |
 
-**Safety Priority:** Whitelist > Blacklist/Colored Text > Normal Selection
+**Safety Priority:** Whitelist > quest-flagged options > traverse (aggressive mode only; skipped when the menu holds a blacklisted option or is a multi-option ForceGossip menu)
 
-### Blacklist Behavior (Updated)
-- Blacklisted options are **skipped**, not halted
-- Automation selects the first **safe** option instead
-- Only halts if ALL options are unsafe (blacklisted, colored, or costly)
-- Key functions: `SafetyEngine.IsBlacklisted()`, `ValidateInteraction()`
+### Blacklist Behavior
+- A menu holding a blacklisted option is a real decision: the traverse stops and the menu
+  is surfaced, so the option is never answered by omission
+- Key function: `SafetyEngine.IsBlacklisted()`
 
-### Colored Text Detection (NEW)
-- ANY colored text in gossip/quest options halts automation
-- Color codes: `|cAARRGGBB`, `|cnCOLOR_NAME:`, `|cnIQn:`
-- Plain text = safe, colored text = requires manual selection
-- Key function: `HasAnyColorCode(text)`
+### Colored Text Halt (removed)
+- The UI-color frame scraping (`HasAnyColorCode`, `GetColoredGossipOptions`) was removed in
+  commit `1403eb5`; gossip now follows Blizzard's own selection rule. Restoring or replacing
+  it is a safety change that needs maintainer approval.
 
 ### Repeat Protection Details
 - `ShouldSkipRepeat(optionID)` prevents auto-selecting the same option twice in one NPC
-  interaction — each option is auto-selectable at most once per interaction (tracked in
+  interaction - each option is auto-selectable at most once per interaction (tracked in
   `selectedOptions`, cleared on NPC change / gossip close), so a menu that keeps re-showing
   is left for the player instead of looping (no time-window/TTL anymore)
 - Essential for preventing infinite loops in story gossip chains
 - Even whitelisted options respect repeat protection (prevents spam)
 
 ### ForceGossip Protection
-- Story/lore NPCs use ForceGossip flag (gossip doesn't auto-close after selection)
-- When `ignoreForceGossip=false`: automation halts on story moments
-- When `ignoreForceGossip=true`: blacklist becomes the safety net for story content
-- Key function: `SafetyEngine.ShouldHaltForForceGossip()`
+- `C_GossipInfo.ForceGossip()` is the server asking to show the menu. With several options
+  GossipEngine makes no quest pick and no traverse; a forced menu of one is still a doorway
+- There is no setting to ignore it
 
-### WoW API Text vs UI Text
+### WoW API Text
 - `C_GossipInfo.GetOptions()` returns **plain text** (no color codes)
-- UI frames preserve colors: `frame:GetFontString():GetText()` has `|cnCOLOR_NAME:text|r`
-- Color detection extracts from UI frames via `GetColoredGossipOptions()`
 - `gossipOptionID` can be **nil since 10.0.7** - use `orderIndex` fallback
 
 ## Verification Workflow
@@ -118,7 +114,7 @@ Services.CancelScheduled("QuestEngine_retry")
 - **No temporary debug code** in source files
 - **Lua patterns** not regex: `string.find(str, "text", 1, true)`
 - **No globals** except `JustQuest` namespace
-- Combat lockdown blocks UI actions—check `InCombatLockdown()`
+- Combat lockdown blocks UI actions - check `InCombatLockdown()`
 
 ## Key Files by Task
 
@@ -135,7 +131,7 @@ Services.CancelScheduled("QuestEngine_retry")
 ## Anti-patterns to Avoid
 
 - Reading entire files instead of targeted searches
-- Assuming API text has color codes (extract from UI frames)
+- Assuming API text has color codes
 - Assuming `gossipOptionID` exists (can be nil - use `orderIndex` fallback)
 - Timer keys without module prefix (causes collisions)
 - Deep nesting instead of early returns

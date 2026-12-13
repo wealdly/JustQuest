@@ -1,4 +1,4 @@
--- BlockedContent.lua — Static blocked quests and dangerous services lookup tables
+-- BlockedContent.lua - Static blocked quests and dangerous services lookup tables
 
 local ADDON_NAME, JustQuest = ...
 

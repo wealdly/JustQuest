@@ -1,4 +1,4 @@
--- GossipEngine.lua — Priority-based dialog automation with whitelist preference and safety validation
+-- GossipEngine.lua - Priority-based dialog automation with whitelist preference and safety validation
 
 local ADDON_NAME, JustQuest = ...
 
@@ -13,6 +13,44 @@ local GetFooter       = JustQuest.Core.ModuleGetter("GossipFooter")
 local function SetFooterNote(note)
     local footer = GetFooter()
     if footer then footer.SetNote(note) end
+end
+
+-- QuestEngine skip reasons that come from the player's own settings or state, so a quest
+-- the NPC visibly offers isn't left alone without a word. Reasons that need no explaining
+-- (not complete, pending, already in log, already completed, no questID) are absent.
+local SKIP_NOTES = {
+    ["quest log full"]        = "Not accepted: %s - your quest log is full",
+    ["blacklisted"]           = "Skipped: %s - on your Blocked Quests list",
+    ["trivial"]               = "Not accepted: %s - Accept Trivial Quests is off",
+    ["ignored in quest log"]  = "Not accepted: %s - ignored in your quest log",
+    ["quest type turned off"] = "Not accepted: %s - turned off in Quest Types",
+}
+local SKIP_TITLE_MAX = 28  -- the footer is one centered line across the parchment
+
+-- skippedQuests: { { title = ..., reason = <QuestEngine skip reason> }, ... }, carried on the
+-- snapshot. The first one whose reason is worth explaining is named.
+local function SkippedQuestNote(skippedQuests)
+    if type(skippedQuests) ~= "table" then return nil end
+    local skipped, fmt
+    for _, entry in ipairs(skippedQuests) do
+        fmt = type(entry) == "table" and SKIP_NOTES[entry.reason]
+        if fmt then skipped = entry break end
+    end
+    if not fmt then return nil end
+    local title = skipped.title
+    if type(title) ~= "string" or (issecretvalue and issecretvalue(title)) then
+        title = "this quest"
+    end
+    if #title > SKIP_TITLE_MAX then
+        -- Cut on a character boundary: localized titles are multi-byte UTF-8.
+        local cut = SKIP_TITLE_MAX - 3
+        while cut > 1 and title:byte(cut + 1) and title:byte(cut + 1) >= 0x80
+              and title:byte(cut + 1) < 0xC0 do
+            cut = cut - 1
+        end
+        title = title:sub(1, cut) .. "..."
+    end
+    return string.format(fmt, title)
 end
 
 -- UnitGUID("npc") returns a "secret value" under addon taint (11.x+), and
@@ -37,7 +75,6 @@ local FAILED_GOSSIP_TTL = 5.0
 
 local state = {
     chainDepth = 0,
-    confirmationPending = false,
     automationHalted = false,
     lastShowTime = 0,
     expectedGUID = nil,
@@ -47,9 +84,13 @@ local state = {
     -- When we last auto-selected an option. Doubles as the "is this still the same
     -- conversation" signal for both the re-show and the close paths.
     lastSelectTime = 0,
+    -- Whether a GOSSIP_CLOSED came after that selection. Only then can a later show be
+    -- the player coming back; a flag, not a close timestamp, because a close, a show and
+    -- a selection can share one GetTime() value.
+    closedSinceSelect = false,
     -- NPC whose conversation the walk already explored to a dead end (terminal flavor
     -- page, or a hub menu with nothing left to take). While set, the traverse stands
-    -- down at this NPC — re-clicks show the menu immediately instead of re-exploring.
+    -- down at this NPC - re-clicks show the menu immediately instead of re-exploring.
     -- Deliberately survives ResetLoopGuards (whose aging reset exists so services can
     -- re-fire) and clears only on target change or real quest progress. May hold a
     -- secret GUID: compare via SameNPC only, never key or concatenate.
@@ -60,7 +101,7 @@ local state = {
 -- selection. Anything slower is a human coming back to the NPC, i.e. a NEW conversation.
 --
 -- Deliberately NOT in Constants.TIMING: everything there is scaled by GetTiming, which
--- halves in fast mode — and this is not a delay we choose, it classifies observed server
+-- halves in fast mode - and this is not a delay we choose, it classifies observed server
 -- behaviour. Halving it would start misreading re-shows as new conversations.
 local RESHOW_WINDOW = 2.0
 
@@ -82,7 +123,8 @@ local function ResetLoopGuards(safetyEngine)
     state.failedGossipTime = 0
     state.failedGossipFingerprint = nil
     state.lastSelectTime = 0
-    -- Conversation over — a "left for manual" note must not leak onto the next menu.
+    state.closedSinceSelect = false
+    -- Conversation over - a "left for manual" note must not leak onto the next menu.
     -- Cleared here rather than on every show: a repump of a still-surfaced menu
     -- early-outs on the fingerprint and would never re-set a note wiped at show time.
     SetFooterNote(nil)
@@ -144,7 +186,7 @@ local SERVICE_ICONS = {
 }
 
 -- The plain speech-bubble icon (GossipGossipIcon) marks conversation: "Tell me about…",
--- "What happened here?" — options that lead to flavor text. Anything else (trainer,
+-- "What happened here?" - options that lead to flavor text. Anything else (trainer,
 -- profession, vendor, or an icon we haven't catalogued) is an NPC function behind a door.
 -- An option with no icon at all is treated as conversation: the safe reading.
 local CHATTER_ICONS = {
@@ -173,10 +215,10 @@ end
 
 -- Returns true for options that DO something when clicked rather than navigating
 -- conversation: they grant listed rewards (option.rewards), cast/teach a spell
--- (option.spellID), or play a movie (server-set PlayMovieLabelPrepend flag — the
+-- (option.spellID), or play a movie (server-set PlayMovieLabelPrepend flag - the
 -- "(Movie)" label). The traverse pass must not click these: claiming a reward or
 -- starting a cinematic answers a decision the player never saw. They surface for
--- manual choice instead (whitelist still overrides — that pass runs first).
+-- manual choice instead (whitelist still overrides - that pass runs first).
 local MOVIE_FLAG = (Enum and Enum.GossipOptionRecFlags and Enum.GossipOptionRecFlags.PlayMovieLabelPrepend) or 4
 local function IsActionOption(option)
     if not option then return false end
@@ -258,9 +300,9 @@ local function TrySelectSafeOption(option, safetyEngine, services)
     if safetyEngine.ShouldSkipRepeat(optionID) then return false end
     if safetyEngine.IsBlacklisted(option) then return false end
     if not SelectOption(option, safetyEngine, services) then return false end
-    -- Depth counts real steps only. A single server menu can reach HandleGossip twice —
+    -- Depth counts real steps only. A single server menu can reach HandleGossip twice - 
     -- the post-selection content check fires at ~0.15s, then the server's own GOSSIP_SHOW
-    -- schedules another pass — so counting entries spent the budget at 2x and halted a
+    -- schedules another pass - so counting entries spent the budget at 2x and halted a
     -- short walk before it reached anything useful.
     state.chainDepth = state.chainDepth + 1
     state.failedGossipNPC = nil
@@ -269,7 +311,8 @@ local function TrySelectSafeOption(option, safetyEngine, services)
     -- Marks a close or re-show landing shortly after this as server-driven, not the
     -- player leaving. Re-readable, unlike the consumable flag this replaced.
     state.lastSelectTime = GetTime()
-    -- Automation is moving again — any "left for manual" note no longer applies.
+    state.closedSinceSelect = false
+    -- Automation is moving again - any "left for manual" note no longer applies.
     SetFooterNote(nil)
     return true
 end
@@ -292,8 +335,6 @@ local function HandleGossip(snapshot)
         return false
     end
 
-    if state.confirmationPending then return false end
-
     local currentNPC = services.SafeCall(UnitGUID, "npc")
     if not currentNPC then return false end
 
@@ -308,12 +349,12 @@ local function HandleGossip(snapshot)
     local config = GetConfig()
     local aggressive = not config or config.Get("gossip", "aggressive") ~= false
 
-    -- Get all options (includes unavailable/locked — needed for fingerprinting)
+    -- Get all options (includes unavailable/locked - needed for fingerprinting)
     local allOptions = snapshot and snapshot.options
         or services.SafeCall(C_GossipInfo and C_GossipInfo.GetOptions) or {}
 
     if #allOptions == 0 then
-        -- Optionless page: a dead end. The common flavor path never reaches here —
+        -- Optionless page: a dead end. The common flavor path never reaches here - 
         -- DispatchContent bails on "no actionable content" first, marks the
         -- conversation concluded and sets the footer note (see there). Mirror the
         -- concluded mark for this rarer direct entry (e.g. a 0-option refresh).
@@ -344,7 +385,7 @@ local function HandleGossip(snapshot)
         return false
     end
 
-    -- Chain-depth accounting (anti-loop) — every auto-selection counts toward the
+    -- Chain-depth accounting (anti-loop) - every auto-selection counts toward the
     -- cap (incremented in TrySelectSafeOption, so only real steps count). Reset only on
     -- real progress (NPC change, quest accept/turn-in), NOT on a time gap and NOT on a
     -- bare gossip close: a menu that re-shows after each successful select would
@@ -354,7 +395,7 @@ local function HandleGossip(snapshot)
         return halt(chainReason)
     end
 
-    -- PRIORITY 1 — WHITELIST: user-explicit, the escape hatch for multi-option
+    -- PRIORITY 1 - WHITELIST: user-explicit, the escape hatch for multi-option
     -- filler. Bypasses service/quest gating, but not blacklist/repeat protection.
     for _, option in ipairs(available) do
         if safetyEngine.IsWhitelisted(option)
@@ -369,7 +410,7 @@ local function HandleGossip(snapshot)
     -- traverse. A forced menu of one is still just a doorway (single-option step below).
     local forceGossip = C_GossipInfo.ForceGossip and C_GossipInfo.ForceGossip() or false
 
-    -- PRIORITY 2 — QUEST OPTIONS: gossip entries flagged as quest-linked (server
+    -- PRIORITY 2 - QUEST OPTIONS: gossip entries flagged as quest-linked (server
     -- QuestLabelPrepend flag, with a localized "(Quest)" text fallback). Safe to take
     -- at any option count; the quest itself is gated by QUEST_DETAIL safety. ForceGossip
     -- is the exception: it explicitly asks the player to make the menu choice.
@@ -398,7 +439,7 @@ local function HandleGossip(snapshot)
     end
 
     -- Inside an instance, with other people in the group, a lone non-service option is
-    -- routinely "we are ready" / "begin the assault" — it starts an encounter, and nothing
+    -- routinely "we are ready" / "begin the assault" - it starts an encounter, and nothing
     -- marks those (no quest/service flag, no rewards, no keyword that covers twenty years of
     -- phrasing). Non-service exploration stands down there. GROUPED, not merely instanced:
     -- soloing legacy content is where it earns its keep, and a mistaken pull there costs
@@ -406,17 +447,17 @@ local function HandleGossip(snapshot)
     local groupedInstance = (IsInInstance() and IsInGroup()) and true or false
 
     if aggressive and not forceGossip and not hasUnsafeOption then
-        -- PRIORITY 3 (aggressive) — TRAVERSE, services FIRST. A vendor / trainer / flight
+        -- PRIORITY 3 (aggressive) - TRAVERSE, services FIRST. A vendor / trainer / flight
         -- master is what the player walked up for; probing chatter ahead of it fought the
         -- player, and since the probe usually dead-ends, the service never fired at chatty
         -- NPCs. Pass 2 is ONE conversation branch, purely to reach gossip-buried quests.
         -- Known cost: a quest buried behind chatter at an NPC that also offers a service is
         -- not auto-found (the whitelist covers those).
         -- Pass 2 is skipped when:
-        --   • concluded — the conversation already walked to a dead end at this NPC;
-        --   • revisited — an option we already took is showing again: this is a hub and the
+        --   • concluded - the conversation already walked to a dead end at this NPC;
+        --   • revisited - an option we already took is showing again: this is a hub and the
         --     branch led nowhere, and sibling chatter is alternatives, not a checklist;
-        --   • groupedInstance — see above.
+        --   • groupedInstance - see above.
         -- Costed/coded options never execute from here: the server intercepts them with
         -- GOSSIP_CONFIRM / GOSSIP_ENTER_CODE, which we never auto-accept. Repeat and
         -- chain-depth guards bound the walk.
@@ -441,14 +482,14 @@ local function HandleGossip(snapshot)
         end
     end
 
-    -- PRIORITY 4 (both modes, and the stand-down path for forced menus) — SINGLE-OPTION
+    -- PRIORITY 4 (both modes, and the stand-down path for forced menus) - SINGLE-OPTION
     -- STEP. One thing to click is not a decision, it is a doorway: a service, or a trainer's
     -- "see skills" page. Blizzard's GossipFrame already clicks flagged single services on
-    -- unforced menus, so what reaches here is exactly what it declined — unflagged
-    -- doorways and forced single-choice menus — and refusing those made conservative mode
+    -- unforced menus, so what reaches here is exactly what it declined - unflagged
+    -- doorways and forced single-choice menus - and refusing those made conservative mode
     -- a no-op. Two shapes qualify:
     --   • a service (selectOptionWhenOnlyOption or a service icon), even beside locked
-    --     siblings and inside a grouped instance — the player walked up for it;
+    --     siblings and inside a grouped instance - the player walked up for it;
     --   • any other non-conversation option, when it is the ONLY option and we aren't
     --     grouped in an instance.
     -- Never conversation (speech-bubble / no icon): that opens flavor text the player came
@@ -476,39 +517,45 @@ local function HandleGossip(snapshot)
 
     -- Nothing auto-selectable: a forced/true-decision menu, a menu holding an option we
     -- refuse to click, or (conservative mode) a multi-option / non-whitelisted menu.
-    -- Leave it for the player — EndProcessing below un-hides the frame, since
+    -- Leave it for the player - EndProcessing below un-hides the frame, since
     -- "no_safe_options" is not a continuing reason. Fingerprint the unchanged menu so
     -- repeated pumps don't loop on it.
     if services.Debug then
         services.Debug("Gossip", hasUnsafeOption
-            and "Menu holds an unsafe option — surfacing for manual choice"
-            or "No auto-selectable option — leaving for manual")
+            and "Menu holds an unsafe option - surfacing for manual choice"
+            or "No auto-selectable option - leaving for manual")
     end
 
     -- Say WHY in the panel itself. Unsafe/forced menus get a note in both modes (rare,
-    -- and the reason is invisible otherwise — in fast mode the frame just materializes).
+    -- and the reason is invisible otherwise - in fast mode the frame just materializes).
     -- The action/generic notes are aggressive-only: in conservative mode every
     -- multi-option menu surfaces, and a note on all of them is noise, not signal.
     -- nil clears any earlier note instead of letting it misdescribe this menu.
+    -- A skipped quest gets a note in both modes too: the NPC shows a quest the addon
+    -- left alone, and only a setting or a full log explains it.
     local note
     if hasUnsafeOption then
         note = "Contains a travel or commitment option"
     elseif forceGossip then
         note = "Requires a manual choice"
-    elseif aggressive then
-        -- Only meaningful in aggressive mode: it names the pass that DIDN'T run. In
-        -- conservative mode the menu would have surfaced regardless, so saying this would
-        -- credit the group gate for a hand-back it had nothing to do with.
-        if groupedInstance then
-            note = "Grouped in an instance — dialog left for you"
-        end
-        for _, option in ipairs(available) do
-            if IsActionOption(option) then
-                note = note or "Contains a reward or event option"
-                break
+    else
+        -- Built only here: the two notes above outrank it.
+        note = SkippedQuestNote(snapshot and snapshot.skippedQuests)
+        if not note and aggressive then
+            -- Only meaningful in aggressive mode: it names the pass that DIDN'T run. In
+            -- conservative mode the menu would have surfaced regardless, so saying this would
+            -- credit the group gate for a hand-back it had nothing to do with.
+            if groupedInstance then
+                note = "Grouped in an instance - dialog left for you"
             end
+            for _, option in ipairs(available) do
+                if IsActionOption(option) then
+                    note = note or "Contains a reward or event option"
+                    break
+                end
+            end
+            note = note or "Nothing safe to auto-select"
         end
-        note = note or "Nothing safe to auto-select"
     end
     SetFooterNote(note)
 
@@ -524,8 +571,8 @@ local function HandleGossip(snapshot)
 end
 
 -- The other dead end: the walk stepped onto a terminal flavor page (text, no options,
--- no quests). That path never reaches HandleGossip — DispatchContent bails on "no
--- actionable content" and (fast mode) closes the page — so Services reports it here.
+-- no quests). That path never reaches HandleGossip - DispatchContent bails on "no
+-- actionable content" and (fast mode) closes the page - so Services reports it here.
 function GossipEngine.MarkConversationConcluded()
     local services = GetServices()
     local guid = services and services.SafeCall(UnitGUID, "npc")
@@ -551,24 +598,22 @@ function GossipEngine.OnGossipShow(snapshot)
 
     state.lastShowTime = GetTime()
 
-    -- A new menu means any confirm dialog resolved. Accepting a confirm produces a menu
-    -- re-show, not a cancel event, so nothing cleared this flag on the accept path — and
-    -- every later pass bailed on it, silently killing gossip automation at that NPC.
-    state.confirmationPending = false
-
     -- A menu opening well after our last selection is a NEW conversation, even at the
-    -- same NPC — the guards must not carry over. Target change was the only reset, so
+    -- same NPC - the guards must not carry over. Target change was the only reset, so
     -- re-talking to an NPC you'd already auto-selected at (a flight master whose map you
     -- closed, say) found its option still repeat-blocked, forever. That is why services
     -- "were never reached": they had been reached once, and burned.
     -- Guarded on a selection having actually happened: ResetLoopGuards zeroes the
     -- timestamp, so an unguarded check re-fires on every pass and would wipe the
-    -- failed-menu fingerprint that a repump poll had just set — turning each cheap
+    -- failed-menu fingerprint that a repump poll had just set - turning each cheap
     -- re-check into a full re-walk of the menu.
     -- The extra clause IS the difference from the close path below: with no selection yet
     -- there is nothing to age out, and resetting anyway would wipe a fingerprint the
     -- repump poll had just set.
-    if (state.lastSelectTime or 0) > 0 and not IsServerContinuation() then
+    -- And only after a close: the player coming back means the frame shut first. A menu
+    -- that re-shows slowly with no close in between is the server still driving the same
+    -- conversation, and resetting there re-armed the option just taken.
+    if (state.lastSelectTime or 0) > 0 and state.closedSinceSelect and not IsServerContinuation() then
         ResetLoopGuards()
     end
 
@@ -577,17 +622,9 @@ function GossipEngine.OnGossipShow(snapshot)
     return HandleGossip(snapshot)
 end
 
-function GossipEngine.OnGossipConfirm()
-    state.confirmationPending = true
-    state.chainDepth = 0
-end
-
-function GossipEngine.OnGossipConfirmCancel()
-    state.confirmationPending = false
-end
-
 function GossipEngine.OnGossipClosed(interactionIsContinuing)
     JustQuest._legacyGreetingPolling = nil
+    state.closedSinceSelect = true
 
     -- Restore frames when gossip closes (fast mode may have hidden them)
     local services = GetServices()
@@ -602,46 +639,45 @@ function GossipEngine.OnGossipClosed(interactionIsContinuing)
         services.NoteDialogContinuing()
     end
 
-    -- Gossip-specific state cleanup (always safe — gossip IS closed)
-    state.confirmationPending = false
+    -- Gossip-specific state cleanup (always safe - gossip IS closed)
     state.automationHalted = false
     state.expectedGUID = nil
 
     local safetyEngine = GetSafetyEngine()
 
     -- A close that lands right after OUR OWN auto-selection is the server tearing down
-    -- one step of a conversation it is about to re-show — not the player leaving. The
+    -- one step of a conversation it is about to re-show - not the player leaving. The
     -- loop guards must survive it, or a menu that re-shows after every selection wipes
     -- its own repeat history and chain depth each cycle and walks without bound.
     --
     -- This is a TIMESTAMP, not a consumable flag, and that is the whole point: one
     -- logical close can raise GOSSIP_CLOSED more than once (fast mode closing a flavor
     -- page itself, plus the server's own close). A flag got spent by the first event, so
-    -- the second read as "player left" and reset every guard at once — repeat history,
-    -- failed-menu fingerprint and chain depth together — which re-armed the option just
+    -- the second read as "player left" and reset every guard at once - repeat history,
+    -- failed-menu fingerprint and chain depth together - which re-armed the option just
     -- taken and spun the whole thing. A timestamp gives the same answer however many
     -- times it is asked.
     -- No "did we ever select" guard here, unlike the show path: a close with no selection
     -- behind it IS the player leaving, which is exactly when the guards should clear.
     --
     -- The event payload (interactionIsContinuing) is the server's own answer to the same
-    -- question — Blizzard's GossipFrame keys its OnHide teardown off it. It extends the
+    -- question - Blizzard's GossipFrame keys its OnHide teardown off it. It extends the
     -- timestamp: a slow teardown past the window with the payload set true still keeps
-    -- the guards. The payload saying false does NOT force a reset on its own — our own
+    -- the guards. The payload saying false does NOT force a reset on its own - our own
     -- CloseGossip calls raise this event with false mid-walk, so on that side the
     -- timestamp remains the authority.
     if not (interactionIsContinuing or IsServerContinuation()) then
         ResetLoopGuards(safetyEngine)
     end
 
-    -- DON'T reset state or workflow if BUSY — a quest was likely selected from
+    -- DON'T reset state or workflow if BUSY - a quest was likely selected from
     -- gossip and quest events (QUEST_PROGRESS, QUEST_COMPLETE, QUEST_TURNED_IN)
     -- will handle state transitions. Premature reset causes race conditions:
     -- DispatchContent/repumps see IDLE and start new processing mid-turn-in.
     -- If truly stuck, SafetyEngine's periodic recovery handles it (1-4s).
     -- Terminal means the conversation is really over: not mid-step (BUSY), not a close the
     -- server flags as continuing, and not right on the heels of an automation step. A close
-    -- between a turn-in and the NPC's next menu is none of those — and tearing down there
+    -- between a turn-in and the NPC's next menu is none of those - and tearing down there
     -- cancelled the very re-check that was waiting for the follow-up quest.
     local recentStep = (GetTime() - (JustQuest._lastProcessingTime or 0)) <= RESHOW_WINDOW
     if not (safetyEngine and safetyEngine.IsBusy()) and not interactionIsContinuing and not recentStep then
@@ -666,7 +702,7 @@ function GossipEngine.OnTargetChanged()
     local services = GetServices()
 
     -- A target change while still talking to the SAME npc is not a conversation
-    -- boundary — tab-targeting, a pet taunt, or the mob you were fighting dying all
+    -- boundary - tab-targeting, a pet taunt, or the mob you were fighting dying all
     -- fire this mid-dialog. Tearing down here cancelled the repump that carries a hub
     -- NPC from one turn-in to the next (the "stopped halfway through" stall) and wiped
     -- the repeat history under an open menu, so the next refresh re-selected an option
@@ -681,14 +717,13 @@ function GossipEngine.OnTargetChanged()
         services.RestoreAutomationFrames()
     end
 
-    state.confirmationPending = false
     state.automationHalted = false
     state.expectedGUID = nil
     -- Concluded-conversation memory is per-NPC; a new target ends its scope.
     state.concludedNPC = nil
 
     -- A new target is the one unambiguous end of a conversation, so this is where the
-    -- loop guards clear (a gossip close is not — see OnGossipClosed). This must clear
+    -- loop guards clear (a gossip close is not - see OnGossipClosed). This must clear
     -- the repeat history too, or the previous NPC's already-picked options stay
     -- off-limits on the next one.
     ResetLoopGuards()
@@ -705,7 +740,6 @@ end
 
 function GossipEngine.OnDisable()
     state.chainDepth = 0
-    state.confirmationPending = false
     state.automationHalted = false
     state.concludedNPC = nil
 end
@@ -722,8 +756,8 @@ function GossipEngine.ResetChainState()
 end
 
 -- Why the engine did or didn't take a given option, in one short string. Exists because the
--- classification is all heuristic — there is no per-option service type in GossipOptionUIInfo
--- (see IsServiceOption) — so when a menu behaves unexpectedly the useful question is "what did
+-- classification is all heuristic - there is no per-option service type in GossipOptionUIInfo
+-- (see IsServiceOption) - so when a menu behaves unexpectedly the useful question is "what did
 -- you think this option WAS", and guessing at that from the outside is slow. Used by /jq inspect.
 function GossipEngine.ExplainOption(option)
     if not option then return "?" end
@@ -767,7 +801,6 @@ end
 function GossipEngine.GetStateInfo()
     return {
         chainDepth = state.chainDepth,
-        confirmationPending = state.confirmationPending,
         automationHalted = state.automationHalted,
         lastShowTime = state.lastShowTime,
         expectedGUID = state.expectedGUID,

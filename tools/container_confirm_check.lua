@@ -2,7 +2,7 @@
 -- "we opened it" and "we said so". C_Container.UseContainerItem() returns success even when the
 -- server refused, so the ONLY evidence of an open is the item being consumed. Get this wrong in
 -- the permissive direction and a lockbox reports an open on every scan, forever, while re-arming
--- its own retry budget each time — which is exactly the bug this replaced.
+-- its own retry budget each time - which is exactly the bug this replaced.
 --
 -- Pure Lua, no WoW APIs, no framework. Run with any Lua 5.1+:
 --     lua tools/container_confirm_check.lua

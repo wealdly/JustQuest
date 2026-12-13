@@ -2,15 +2,10 @@
 
 local ADDON_NAME, JustQuest = ...
 
--- Namespaced APIs first. The bare GetSpecialization / GetSpecializationInfo globals are only
--- compatibility shims (Blizzard_DeprecatedSpecialization), and that addon does NOT load on WoW
--- Forever ("AllowLoadGameType: classic, standard") — calling the bare name there throws.
-local GetSpecialization     = (C_SpecializationInfo and C_SpecializationInfo.GetSpecialization) or GetSpecialization
-local GetSpecializationInfo = (C_SpecializationInfo and C_SpecializationInfo.GetSpecializationInfo) or GetSpecializationInfo
-
 -- C_Item first: the bare item globals are compatibility shims, not guaranteed on every client.
 local GetItemInfo  = (C_Item and C_Item.GetItemInfo) or GetItemInfo
 local IsUsableItem = (C_Item and C_Item.IsUsableItem) or IsUsableItem
+local IsEquippableItem = (C_Item and C_Item.IsEquippableItem) or IsEquippableItem
 
 local GameData = {}
 
@@ -178,8 +173,10 @@ function GameData.ExtractItemInfo(itemLink)
         isToy = isToy,
         isCollectible = isMount or isPet or isToy,
         -- Body-armor type (cloth/leather/mail/plate = 1/2/3/4); nil for non-armor
-        -- and for generic armor (rings/cloaks/necks/trinkets, subclass 0).
-        armorSubclass = (classID == IC.ARMOR and subclassID and subclassID >= 1 and subclassID <= 4)
+        -- and for generic armor (rings/necks/trinkets, subclass 0). Cloaks report
+        -- Cloth (1) but every class wears them, so they are kept off the ladder too.
+        armorSubclass = (classID == IC.ARMOR and equipSlot ~= "INVTYPE_CLOAK"
+                        and subclassID and subclassID >= 1 and subclassID <= 4)
                         and subclassID or nil,
         isWeapon = classID == IC.WEAPON,
     }
@@ -242,17 +239,23 @@ function GameData.IsCollectibleKnown(itemInfo)
     if itemInfo.isMount and C_MountJournal then
         local mountID = C_MountJournal.GetMountFromItem and C_MountJournal.GetMountFromItem(itemID)
         if mountID then
-            local _, _, _, _, isUsable, _, _, _, _, _, isCollected = C_MountJournal.GetMountInfoByID(mountID)
+            local _, _, _, _, _, _, _, _, _, _, isCollected = C_MountJournal.GetMountInfoByID(mountID)
             return isCollected == true
         end
     end
     
     if itemInfo.isPet and C_PetJournal then
-        local speciesID = C_PetJournal.GetPetInfoByItemID and C_PetJournal.GetPetInfoByItemID(itemID)
-        if speciesID then
-            local numOwned = C_PetJournal.GetNumCollectedInfo(speciesID)
-            return numOwned and numOwned > 0
+        -- speciesID is the 13th return; the first is the pet's name.
+        local ok, _, _, _, _, _, _, _, _, _, _, _, _, speciesID =
+            pcall(C_PetJournal.GetPetInfoByItemID, itemID)
+        if ok and type(speciesID) == "number" then
+            local okN, numOwned = pcall(C_PetJournal.GetNumCollectedInfo, speciesID)
+            if okN and type(numOwned) == "number" then
+                return numOwned > 0
+            end
         end
+        -- An unreadable species or count stays unknown (nil) so the pet is never preferred as "new".
+        return nil
     end
     
     if itemInfo.isToy and C_ToyBox then
@@ -332,7 +335,10 @@ function GameData.IsSignificantReward(choiceIndex)
     
     -- BoE items at or above the player's current equipped ilvl may have auction value.
     -- Use a player-relative threshold so it does not over-halt on low-level BoEs.
-    if bindType == JustQuest.Constants.BIND_TYPES.EQUIP then
+    -- Warbound-until-equipped is the same choice one step narrower: worth more to an alt
+    -- than to this character, until something wears it.
+    local BIND = JustQuest.Constants.BIND_TYPES
+    if bindType == BIND.EQUIP or bindType == BIND.WARBAND_UNTIL_EQUIP then
         local playerEquippedIlvl = 0
         if GetAverageItemLevel then
             local _, equipped = GetAverageItemLevel()
@@ -388,42 +394,6 @@ function GameData.TooltipLines(itemLink)
     return SurfacedLines(pcall(C_TooltipInfo.GetHyperlink, itemLink))
 end
 
--- Loaded statless gear can have no stat table. Base armor comes from the tooltip.
-function GameData.ItemStats(itemLink)
-    if not itemLink or not C_Item.GetItemInfo(itemLink) then return nil end
-    local ok, stats = pcall(C_Item.GetItemStats, itemLink)
-    if not ok or (stats ~= nil and type(stats) ~= "table") then
-        local services = JustQuest.Core.GetModule("Services")
-        if services then services.Debug("GameData", "GetItemStats failed: " .. tostring(stats)) end
-        return nil
-    end
-    local out = {}
-    for key, value in pairs(stats or {}) do
-        if type(key) ~= "string" or type(value) ~= "number"
-           or value ~= value or math.abs(value) == math.huge then
-            local services = JustQuest.Core.GetModule("Services")
-            if services then services.Debug("GameData", "Invalid item stat: " .. tostring(key)) end
-            return nil
-        end
-        out[key] = value
-    end
-    local _, _, _, _, _, classID = C_Item.GetItemInfoInstant(itemLink)
-    -- Pawn reads weapon DPS from the tooltip. Some Forever weapons omit it from GetItemStats.
-    if classID == JustQuest.Constants.ITEM_CLASS.WEAPON and not out.ITEM_MOD_DAMAGE_PER_SECOND_SHORT then
-        local dps = GameData.ItemDPS(itemLink)
-        if dps == nil then return nil end
-        if dps > 0 then out.ITEM_MOD_DAMAGE_PER_SECOND_SHORT = dps end
-    end
-    if not out.RESISTANCE0_NAME then
-        if classID == JustQuest.Constants.ITEM_CLASS.ARMOR then
-            local armor = GameData.ItemArmor(itemLink)
-            if armor == nil then return nil end
-            if armor > 0 then out.RESISTANCE0_NAME = armor end
-        end
-    end
-    return out
-end
-
 -- Same, for the item actually sitting in a bag slot. Not interchangeable with the hyperlink
 -- call: only this one reflects per-instance state, so a lockbox whose lock has already been
 -- picked stops reading as locked.
@@ -472,122 +442,25 @@ local WEAPON_PROFICIENCY = {
 local ARMOR_PROFICIENCY = { [1] = 9078, [2] = 9077, [3] = 8737, [4] = 750, [6] = 9116 }
 local CLOTH_PROFICIENCY = 9078  -- every Forever class knows it (class mask 1503)
 
-function GameData.LacksProficiency(itemLink)
-    if not (itemLink and JustQuest.Constants.IS_FOREVER and IsPlayerSpell) then return false end
+-- The proficiency spell this item needs and the character lacks, or nil.
+local function MissingProficiency(itemLink)
+    if not (itemLink and JustQuest.Constants.IS_FOREVER and IsPlayerSpell) then return nil end
     -- Every class knows Cloth. If it reads as unknown, this client isn't reporting passive
     -- proficiencies at all — and hiding every weapon on the strength of that would be far worse
     -- than the occasional unusable bow, so the check stands down.
-    if not IsPlayerSpell(CLOTH_PROFICIENCY) then return false end
+    if not IsPlayerSpell(CLOTH_PROFICIENCY) then return nil end
 
     local ok, _, _, _, _, _, classID, subclassID = pcall(C_Item.GetItemInfoInstant, itemLink)
-    if not ok then return false end
+    if not ok then return nil end
     local IC = JustQuest.Constants.ITEM_CLASS
     local spell = (classID == IC.WEAPON and WEAPON_PROFICIENCY[subclassID])
                or (classID == IC.ARMOR and ARMOR_PROFICIENCY[subclassID])
-    return spell and not IsPlayerSpell(spell) or false
+    if spell and not IsPlayerSpell(spell) then return spell end
+    return nil
 end
 
--- The armour type each class is meant to wear. Proficiency is NOT the same question:
--- a druid can physically equip cloth, so nothing about the item or the tooltip marks it
--- as wrong — a stat scorer sees only stats, and a high-stat cloth chest beats the leather
--- one on paper while costing the class its armour-specialization bonus. There is no API
--- for this (the client never exposes a class's armour type), so it is a table; it changes
--- only when a class is added.
---
--- Keyed by the locale-independent class token from UnitClass, not the numeric ID.
-local CLASS_ARMOR_SUBCLASS  -- built on first use: Enum isn't guaranteed at file scope
-local function ClassArmorSubclass()
-    if CLASS_ARMOR_SUBCLASS then return CLASS_ARMOR_SUBCLASS end
-    local sub = (Enum and Enum.ItemArmorSubclass) or {}
-    local CLOTH, LEATHER = sub.Cloth or 1, sub.Leather or 2
-    local MAIL,  PLATE   = sub.Mail  or 3, sub.Plate   or 4
-    CLASS_ARMOR_SUBCLASS = {
-        WARRIOR = PLATE,   PALADIN = PLATE,   DEATHKNIGHT = PLATE,
-        HUNTER  = MAIL,    SHAMAN  = MAIL,    EVOKER      = MAIL,
-        ROGUE   = LEATHER, DRUID   = LEATHER, MONK        = LEATHER,
-        DEMONHUNTER = LEATHER,
-        PRIEST  = CLOTH,   MAGE    = CLOTH,   WARLOCK     = CLOTH,
-    }
-    return CLASS_ARMOR_SUBCLASS
-end
-
--- Only the slots that HAVE a class armour type. A cloak is Cloth-subclass for every
--- class alive, and necks/rings/trinkets/off-hand frills are Generic or Miscellaneous —
--- filtering any of those by armour type would hide gear everyone is supposed to wear.
-local ARMOR_TYPED_SLOTS = {
-    INVTYPE_HEAD = true, INVTYPE_SHOULDER = true, INVTYPE_CHEST = true,
-    INVTYPE_ROBE = true, INVTYPE_WAIST = true,    INVTYPE_LEGS  = true,
-    INVTYPE_FEET = true, INVTYPE_WRIST = true,    INVTYPE_HAND  = true,
-}
-
--- True when this is body armour of an armour type the player's class is not meant to
--- wear. Anything unreadable or unrecognised (a new class token, a non-armour item)
--- answers false: the failure direction has to be "don't filter", or a client change
--- silently hides every upgrade the player owns.
-function GameData.ItemIsWrongArmorType(itemLink)
-    if not itemLink then return false end
-    -- Not a rule on WoW Forever. Retail's reason for it — the armour-specialization bonus for
-    -- wearing your own type — doesn't exist in vanilla, where a warrior in leather bracers is
-    -- just a warrior with bracers. There the class-weight score decides, and it already counts
-    -- armour, so heavier pieces win on their own when stats are equal. (Gating here hid a
-    -- 29-armour pair of bracers from a warrior wearing 4-armour cloth ones.)
-    if JustQuest.Constants.IS_FOREVER then return false end
-
-    local ok, _, _, _, invType, _, classID, subclassID = pcall(C_Item.GetItemInfoInstant, itemLink)
-    if not ok then return false end
-    if classID ~= JustQuest.Constants.ITEM_CLASS.ARMOR then return false end
-    if not ARMOR_TYPED_SLOTS[invType] then return false end
-
-    local want = ClassArmorSubclass()[GameData.GetPlayerClass()]
-    if not want then return false end
-
-    return subclassID ~= want
-end
-
--- An armour item's armour value, read off its tooltip ("29 Armor") — GetItemStats doesn't carry
--- base armour, and returns nothing at all for an item with no other stats. nil when the tooltip
--- isn't available yet; 0 when there's no armour line.
-local ARMOR_PATTERN  -- built on first use from the localized "%s Armor" template
-function GameData.ItemArmor(itemLink)
-    local lines = GameData.TooltipLines(itemLink)
-    if not lines then return nil end
-    if not ARMOR_PATTERN then
-        local template = ARMOR_TEMPLATE or "%s Armor"
-        ARMOR_PATTERN = "^" .. template:gsub("([%(%)%.%+%-%*%?%[%]%^%$])", "%%%1")
-                                       :gsub("%%[sd]", "([%%d,%%.]+)") .. "$"
-    end
-    for _, line in ipairs(lines) do
-        local text = line and line.leftText
-        local value = text and text:match(ARMOR_PATTERN)
-        if value then return tonumber((value:gsub("[,%.]", ""))) or 0 end
-    end
-    return 0
-end
-
--- A weapon's tooltip DPS ("(4.62 damage per second)"). nil when the tooltip isn't available
--- yet; 0 when there's no DPS line.
-local DPS_PATTERN
-function GameData.ItemDPS(itemLink)
-    local lines = GameData.TooltipLines(itemLink)
-    if not lines then return nil end
-    if not DPS_PATTERN then
-        local template = DPS_TEMPLATE or "(%s damage per second)"
-        DPS_PATTERN = "^" .. template:gsub("([%(%)%.%+%-%*%?%[%]%^%$])", "%%%1")
-                                     :gsub("%%[sd]", "([%%d,%%.]+)") .. "$"
-    end
-    for _, line in ipairs(lines) do
-        for _, text in ipairs({ line and line.leftText, line and line.rightText }) do
-            local value = type(text) == "string" and text:match(DPS_PATTERN)
-            if value then
-                -- One separator is the decimal mark; anything before it groups thousands.
-                local whole, fraction = value:match("^(.-)[,%.](%d+)$")
-                local number = whole and tonumber(whole:gsub("[,%.]", "") .. "." .. fraction)
-                    or tonumber((value:gsub("[,%.]", "")))
-                return number or 0
-            end
-        end
-    end
-    return 0
+function GameData.LacksProficiency(itemLink)
+    return MissingProficiency(itemLink) ~= nil
 end
 
 -- Whether a one-handed weapon competes for the off-hand slot at all. Only for a character who
@@ -615,91 +488,37 @@ function GameData.IsProfessionTool(itemLink)
     return subclassID == WS.GENERIC or subclassID == WS.FISHING_POLE or TOOL_WEAPONS[itemID] or false
 end
 
--- The inventory slots an item of this equip location can replace, as a list (EQUIPMENT_SLOTS
--- mixes numbers and lists), with the one-hander rule below applied. nil for unknown locations.
-function GameData.ComparableSlots(equipSlot)
-    local slots = equipSlot and JustQuest.Constants.EQUIPMENT_SLOTS[equipSlot]
-    if not slots then return nil end
-    if type(slots) == "number" then return { slots } end
-    if equipSlot == "INVTYPE_WEAPON" and not GameData.OneHanderFitsOffHand() then return { 16 } end
-    return slots
+-- True when the main hand holds a two-hander and the off-hand is empty: anything put in the
+-- off-hand now takes the two-hander off with it. An empty slot 17 is not free there, so a
+-- shield, frill or second weapon is no "fills an empty slot" upgrade. Titan's Grip lets a
+-- two-hander share the hands with something else, so it is exempt.
+local TITANS_GRIP = 46917
+function GameData.MainHandBlocksOffHand()
+    if GetInventoryItemLink("player", 17) then return false end
+    local main = GetInventoryItemLink("player", 16)
+    if not main then return false end
+    local ok, _, _, _, invType = pcall(C_Item.GetItemInfoInstant, main)
+    if not ok or invType ~= "INVTYPE_2HWEAPON" then return false end
+    if IsPlayerSpell and IsPlayerSpell(TITANS_GRIP) then return false end
+    return true
 end
 
 function GameData.OneHanderFitsOffHand()
     if not (CanDualWield and CanDualWield()) then return false end
-    local main = GetInventoryItemLink("player", 16)
     local off = GetInventoryItemLink("player", 17)
-    if JustQuest.Constants.IS_FOREVER and main
-       and select(4, C_Item.GetItemInfoInstant(main)) == "INVTYPE_2HWEAPON"
-       and not off then return false end
+    if GameData.MainHandBlocksOffHand() then return false end
     if not off then return true end
     local ok, _, _, _, _, _, classID = pcall(C_Item.GetItemInfoInstant, off)
     return ok and classID == JustQuest.Constants.ITEM_CLASS.WEAPON
 end
 
-function GameData.DisplacedOffHand(invType, dest)
-    if dest ~= 16 or invType ~= "INVTYPE_2HWEAPON" then return nil end
-    local off = GetInventoryItemLink("player", 17)
-    if not off then return nil end
-    local main = GetInventoryItemLink("player", 16)
-    if main and select(4, C_Item.GetItemInfoInstant(main)) == "INVTYPE_2HWEAPON" then return nil end
-    return off
-end
-
--- The item stat each primary stat is named by. Built on first use: the LE_UNIT_STAT globals
--- are not guaranteed to exist at file scope. Stats come back keyed by the game's own
--- ITEM_MOD_* global names, the same keys the advisor's stat-delta line reads.
-local PRIMARY_STAT_KEY
-local function PrimaryStatKey()
-    if PRIMARY_STAT_KEY then return PRIMARY_STAT_KEY end
-    PRIMARY_STAT_KEY = {
-        [LE_UNIT_STAT_STRENGTH  or 1] = "ITEM_MOD_STRENGTH_SHORT",
-        [LE_UNIT_STAT_AGILITY   or 2] = "ITEM_MOD_AGILITY_SHORT",
-        [LE_UNIT_STAT_INTELLECT or 4] = "ITEM_MOD_INTELLECT_SHORT",
-    }
-    return PRIMARY_STAT_KEY
-end
-
--- True when the item carries a primary stat that isn't the one the player's spec runs on —
--- the Agility spear in a Restoration druid's bag. Nothing else catches it: the item is legal
--- to equip, it has no armour type to be wrong about, and the tooltip shows no red text, so a
--- scorer reading raw stats sees a big number and calls it an upgrade.
---
--- Every unknown answers false, and so does an item with NO primary stat at all — cloaks,
--- necks and rings often have none, and filtering those would hide gear every spec wears. The
--- failure direction has to be "don't filter": a wrong verdict here hides real upgrades.
--- The spec's primary stat as an ITEM_MOD key, or nil when there's no answer: no spec chosen yet,
--- or a spec without one (every Forever spec: ChrSpecialization.PrimaryStatPriority = 0).
-local function SpecPrimaryStatKey()
-    local specIndex = GetSpecialization and GetSpecialization()
-    if not specIndex then return nil end
-    local getInfo = (C_SpecializationInfo and C_SpecializationInfo.GetSpecializationInfo)
-                    or GetSpecializationInfo
-    if not getInfo then return nil end
-    -- primaryStat is Nilable, and 0 for a spec that has none.
-    local ok, _, _, _, _, _, primaryStat = pcall(getInfo, specIndex)
-    if not (ok and primaryStat and primaryStat ~= 0) then return nil end
-    return PrimaryStatKey()[primaryStat]
-end
-
-function GameData.ItemIsWrongPrimaryStat(itemLink)
-    if not itemLink or JustQuest.Constants.IS_FOREVER then return false end
-    local want = SpecPrimaryStatKey()
-    if not want then return false end
-
-    local okStats, stats = pcall(C_Item.GetItemStats, itemLink)
-    if not (okStats and type(stats) == "table") then return false end  -- not cached yet
-
-    -- Wrong only if it carries a primary stat that isn't ours AND none that is. An item with
-    -- no primary stat at all (cloaks, necks, rings) must pass, and so must a mixed one.
-    local carriesOurs, carriesOther = false, false
-    for _, key in pairs(PrimaryStatKey()) do
-        if stats[key] then
-            local ours = key == want
-            if ours then carriesOurs = true else carriesOther = true end
-        end
-    end
-    return carriesOther and not carriesOurs
+-- Is there no hand free for this item in the off-hand slot? dest defaults to where the item
+-- type goes. An "Off Hand" weapon needs a hand that can hold a weapon (the test a one-hander gets
+-- for that slot); anything else there only has to avoid knocking a two-hander off.
+function GameData.OffHandBlocked(invType, dest)
+    if (dest or JustQuest.Constants.EQUIPMENT_SLOTS[invType]) ~= 17 then return false end
+    if invType == "INVTYPE_WEAPONOFFHAND" then return not GameData.OneHanderFitsOffHand() end
+    return GameData.MainHandBlocksOffHand()
 end
 
 function GameData.CanPlayerUseItem(itemLink)
@@ -707,7 +526,11 @@ function GameData.CanPlayerUseItem(itemLink)
     if GameData.ItemFailsARequirement(itemLink) then return false end
 
     local services = JustQuest.Core.GetModule("Services")
-    return services and services.SafeCall(IsUsableItem, itemLink) or false
+    if not services then return false end
+    -- IsUsableItem answers "has an on-use effect", not "can wear it", so ordinary gear
+    -- reads false there. Gear that passed the requirement read above is usable.
+    if services.SafeCall(IsEquippableItem, itemLink) then return true end
+    return services.SafeCall(IsUsableItem, itemLink) or false
 end
 
 function GameData.GetPlayerClass()

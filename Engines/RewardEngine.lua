@@ -12,7 +12,6 @@ local GetServices     = JustQuest.Core.ModuleGetter("Services")
 local GetConfig       = JustQuest.Core.ModuleGetter("Config")
 local GetSafetyEngine = JustQuest.Core.ModuleGetter("SafetyEngine")
 local GetGameData     = JustQuest.Core.ModuleGetter("GameData")
-local GetPawnScoring  = JustQuest.Core.ModuleGetter("PawnScoring")
 
 -- ============================================================
 -- Reward Processing State
@@ -73,6 +72,26 @@ local function RequestRewardItemData(numChoices)
 end
 
 -- ============================================================
+-- Choice Count Cross-Check
+-- ============================================================
+
+-- The reward panel can report its choice count before the choices have arrived: 0 or 1 where
+-- the quest offers several, and claiming on that count hands out the first choice unasked.
+-- The quest log has carried the same reward data since the quest was accepted, so it is the
+-- second opinion: more choices there than the panel admits to means the panel isn't ready.
+-- 0 when the log can't say (quest never in the log, data not loaded): no second opinion.
+local function LogChoiceCount()
+    local questID = GetQuestID and GetQuestID() or 0
+    if questID == 0 or not GetNumQuestLogChoices then return 0 end
+    local ok, count = pcall(GetNumQuestLogChoices, questID, true)
+    return ok and tonumber(count) or 0
+end
+
+local function ChoiceCountPending(numChoices)
+    return numChoices <= 1 and LogChoiceCount() > 1
+end
+
+-- ============================================================
 -- Core Reward Selection
 -- ============================================================
 
@@ -87,7 +106,6 @@ function RewardEngine.ProcessQuestReward(fresh)
     local services = GetServices()
     local config = GetConfig()
     local safetyEngine = GetSafetyEngine()
-    local gameData = GetGameData()
     
     if not (services and services.ValidateAutomationPreconditions()) then
         processingReward = false
@@ -102,16 +120,23 @@ function RewardEngine.ProcessQuestReward(fresh)
     
     local numChoices = GetNumQuestChoices and GetNumQuestChoices() or 0
     
-    if numChoices <= 1 then
+    -- A count the quest log contradicts is waited on like any other missing reward data.
+    local countPending = ChoiceCountPending(numChoices)
+    if countPending and services.Debug then
+        services.Debug("Rewards", string.format(
+            "Panel reports %d choice(s) but the quest log lists more - choices not in yet", numChoices))
+    end
+
+    if numChoices <= 1 and not countPending then
         RewardEngine.SelectReward(numChoices == 1 and 1 or nil)
         return
     end
-    
+
     -- Multi-choice: check if item data is cached before making decisions.
     -- GetItemInfo returns nil on first call for uncached items, which causes
     -- wrong quality/value reads and incorrect reward selection.
     local allCached, loadedCount = AreRewardItemsCached(numChoices)
-    if not allCached then
+    if countPending or not allCached then
         RequestRewardItemData(numChoices)
         rewardWaitStart = rewardWaitStart or GetTime()
         local waited = GetTime() - rewardWaitStart
@@ -148,7 +173,8 @@ function RewardEngine.ProcessQuestReward(fresh)
                 "Item data still missing after %.2fs (%d/%d cached) - halting for manual selection",
                 waited, loadedCount, numChoices))
         end
-        RewardEngine.HaltForManualSelection("reward_items_not_loaded")
+        RewardEngine.HaltForManualSelection(countPending and "reward_choices_not_loaded"
+            or "reward_items_not_loaded")
         return
     end
     rewardWaitStart = nil  -- Reset for next quest
@@ -186,12 +212,14 @@ function RewardEngine.ProcessQuestReward(fresh)
         end
 
         -- Smart analysis for significant rewards
-        local rewardChoice = RewardEngine.GetRecommendedChoice(numChoices)
+        local rewardChoice, haltReason, haltDetail = RewardEngine.GetRecommendedChoice(numChoices)
         if rewardChoice then
             RewardEngine.SelectReward(rewardChoice)
         else
-            services.Debug("Rewards", "Significant rewards detected - manual selection required")
-            RewardEngine.HaltForManualSelection("multiple_significant_rewards")
+            if not haltReason then
+                services.Debug("Rewards", "Significant rewards detected - manual selection required")
+            end
+            RewardEngine.HaltForManualSelection(haltReason or "multiple_significant_rewards", haltDetail)
         end
     else
         services.Debug("Rewards", "Auto-reward disabled")
@@ -202,10 +230,14 @@ end
 
 function RewardEngine.SelectReward(choiceIndex)
     local services = GetServices()
-    local safetyEngine = GetSafetyEngine()
 
     -- Recheck every offered choice at the action boundary, not just the selected item.
-    if RewardEngine.RequiresManualReview(GetNumQuestChoices and GetNumQuestChoices() or 0) then
+    local numChoices = GetNumQuestChoices and GetNumQuestChoices() or 0
+    if ChoiceCountPending(numChoices) then
+        RewardEngine.HaltForManualSelection("reward_choices_not_loaded")
+        return
+    end
+    if RewardEngine.RequiresManualReview(numChoices) then
         RewardEngine.HaltForManualSelection("special_reward_choice")
         return
     end
@@ -327,7 +359,8 @@ function RewardEngine.GetHighestVendorValue(numChoices)
     return bestIdx
 end
 
-function RewardEngine.HaltForManualSelection(reason)
+-- detail (optional): a few words on why, shown after the halt text ("unvalued effect").
+function RewardEngine.HaltForManualSelection(reason, detail)
     -- Release the processing guard: the money/trivial/simple halt paths return
     -- through here without otherwise clearing it, which would block the next
     -- quest's reward auto-selection until a later QUEST_TURNED_IN reset it.
@@ -340,7 +373,7 @@ function RewardEngine.HaltForManualSelection(reason)
         services.Debug("Rewards", "HALT: " .. tostring(reason))
         -- Notify player for non-obvious halts (skip for deliberately disabled auto-reward)
         if reason ~= "auto_reward_disabled" and services.OutputHalt then
-            services.OutputHalt(reason)
+            services.OutputHalt(reason, detail)
         end
     end
     
@@ -429,12 +462,21 @@ end
 -- Equipment Comparison
 -- ============================================================
 
--- Spec-aware Pawn scoring lives in the shared PawnScoring module so reward selection
--- and the Gear Advisor score items identically. This wrapper keeps the existing call
--- site and the Pawn-absent fallback (nil -> item level) semantics intact.
-local function GetPawnUpgradeForCurrentSpec(itemLink)
-    local ps = GetPawnScoring()
-    return ps and ps.ScoreItem(itemLink)
+-- Gear scoring lives in the separate JustGear addon: its own stat weights or a Pawn scale on
+-- Retail, class/role weights or a Pawn scale on WoW Forever. Its answer is nil for no opinion, { status = "unknown" } to
+-- leave the choice to the player, or a verdict. A missing or failing JustGear is no opinion.
+local function JustGearVerdict(itemLink)
+    local justGear = rawget(_G, "JustGear")
+    local api = type(justGear) == "table" and rawget(justGear, "API")
+    local compare = type(api) == "table" and api.CompareReward
+    if type(compare) ~= "function" then return nil end
+    local ok, verdict = pcall(compare, itemLink)
+    if not ok then
+        local services = GetServices()
+        if services then services.Debug("Rewards", "JustGear reward comparison failed: " .. tostring(verdict)) end
+        return nil
+    end
+    return type(verdict) == "table" and verdict or nil
 end
 
 function RewardEngine.CompareWithEquipped(rewardInfo)
@@ -448,41 +490,37 @@ function RewardEngine.CompareWithEquipped(rewardInfo)
     end
 
     local rewardLevel = rewardInfo.itemLevel or 0
+    local forever = JustQuest.Constants.IS_FOREVER
 
     -- A profession tool isn't a weapon upgrade however much damage it lists.
     if gameData.IsProfessionTool and gameData.IsProfessionTool(rewardInfo.itemLink) then
         return { isUpgrade = false, reason = "profession_tool" }
     end
 
-    if JustQuest.Constants.IS_FOREVER then
-        local scoring = JustQuest.Core.GetModule("GearScoring")
-        local result = scoring and scoring.EvaluateItem(rewardInfo.itemLink)
-        if not result or result.status == "unknown" then
-            return { status = "unknown", reason = result and result.reason or "class_stats_unknown", rewardLevel = rewardLevel }
-        end
-        return {
-            isUpgrade = result.isUpgrade,
-            reason = result.byPawnScale
-                and (result.isUpgrade and "pawn_upgrade" or "pawn_not_upgrade")
-                or (result.isUpgrade and "class_stats_upgrade" or "class_stats_not_upgrade"),
-            pawnPercentUpgrade = result.isUpgrade and result.pawnPercentUpgrade or nil,
-            baselineScore = result.baselineScore,
-            rewardLevel = rewardLevel,
-        }
+    -- An empty off-hand slot is not a free upgrade when nothing could be worn there. WoW
+    -- Forever's scorer already accounts for the hands.
+    if not forever and gameData.OffHandBlocked and gameData.OffHandBlocked(rewardInfo.equipSlot) then
+        return { isUpgrade = false, reason = "offhand_blocked", rewardLevel = rewardLevel }
     end
 
-    -- Pawn: spec-aware stat-weight scoring (falls back to ilvl when Pawn is absent,
-    -- item not yet cached, or no relevant scales are configured for the active spec).
-    if rewardInfo.itemLink then
-        local pawnResult = GetPawnUpgradeForCurrentSpec(rewardInfo.itemLink)
-        if pawnResult then
-            return {
-                isUpgrade          = pawnResult.isUpgrade,
-                reason             = pawnResult.isUpgrade and "pawn_upgrade" or "pawn_not_upgrade",
-                pawnPercentUpgrade = pawnResult.pawnPercentUpgrade,
-                rewardLevel        = rewardLevel,
-            }
-        end
+    local verdict = rewardInfo.itemLink and JustGearVerdict(rewardInfo.itemLink)
+    -- WoW Forever gear is never ranked by item level, which says little about its stats there,
+    -- so without a score the choice is left to the player.
+    if forever and not verdict then
+        verdict = { status = "unknown", reason = "class_stats_unknown" }
+    end
+    if verdict and verdict.status == "unknown" then
+        return { status = "unknown", reason = verdict.reason or "class_stats_unknown", rewardLevel = rewardLevel }
+    end
+    if verdict then
+        return {
+            isUpgrade          = verdict.isUpgrade,
+            reason             = verdict.reason,
+            pawnPercentUpgrade = verdict.pawnPercentUpgrade,
+            baselineScore      = verdict.baselineScore,
+            upgradeText        = verdict.upgradeText,
+            rewardLevel        = rewardLevel,
+        }
     end
 
     -- ilvl fallback: slot-specific comparison using GetDetailedItemLevelInfo on both sides.
@@ -521,6 +559,31 @@ end
 -- Smart Selection Logic
 -- ============================================================
 
+-- Why a gear reward is the player's call, as the few words JustGear's tooltip uses for it
+-- ("unvalued effect"). Its scorer's reasons are written for its own diagnostics.
+local function GearCallReason(reason)
+    if reason == nil or reason == "class_stats_unknown" then return "not scored" end
+    local justGear = rawget(_G, "JustGear")
+    local scoring = type(justGear) == "table" and rawget(justGear, "GearScoring")
+    local short = type(scoring) == "table" and scoring.ShortReason
+    if type(short) == "function" then
+        local ok, text = pcall(short, reason)
+        if ok and type(text) == "string" then return text end
+    end
+    return tostring(reason)
+end
+
+-- The gain behind a reward pick, in the words JustGear's tooltip uses ("+12% upgrade",
+-- "upgrade (empty slot)"), or the item-level difference on the item-level path.
+local function PickText(info)
+    if info.upgradeText then return info.upgradeText end
+    if info.reason == "empty_slot" then return "upgrade (empty slot)" end
+    local difference = info.difference
+    if not difference then return "upgrade" end
+    if difference == 0 then return "same item level" end
+    return string.format("%+d item level", difference)
+end
+
 -- Narrow body-armor choices to the highest type the player can actually wear.
 -- Armor proficiency is "your type and everything below it", so the highest USABLE
 -- armor subclass (cloth<leather<mail<plate) is exactly the class-appropriate piece
@@ -528,11 +591,14 @@ end
 -- plate becomes usable). Non-armor choices (weapons, rings, cloaks, trinkets, necks)
 -- are left untouched: weapon suitability is spec/stat based, not a proficiency
 -- ladder, so those fall through to Pawn/ilvl scoring below.
+-- Cloaks carry no armorSubclass (GameData.ExtractItemInfo), so a cloak offered next
+-- to a leather, mail or plate piece is not filtered out before it can be scored.
 local function PreferHighestArmorType(choices)
     local best = 0
     for _, c in ipairs(choices) do
-        if c and c.armorSubclass and c.canUse ~= false and c.armorSubclass > best then
-            best = c.armorSubclass
+        local rank = c.armorSubclass
+        if rank and c.canUse ~= false and rank > best then
+            best = rank
         end
     end
     if best == 0 then return choices end  -- no wearable body armor in this set
@@ -540,7 +606,8 @@ local function PreferHighestArmorType(choices)
     local filtered = {}
     for _, c in ipairs(choices) do
         -- Drop usable body armor below the player's best wearable type.
-        if not (c and c.armorSubclass and c.armorSubclass < best) then
+        local rank = c.armorSubclass
+        if not (rank and rank < best) then
             filtered[#filtered + 1] = c
         end
     end
@@ -563,7 +630,7 @@ function RewardEngine.SelectSmartChoice(choices)
     local significantChoices = {}
     local unknownCollectibles = {}
     local upgrades = {}
-    local unknownGear = false
+    local unknownGear
     
     for i, choice in ipairs(choices) do
         if choice and choice.canUse ~= false then
@@ -582,7 +649,9 @@ function RewardEngine.SelectSmartChoice(choices)
             if choice.upgradeInfo and choice.upgradeInfo.isUpgrade then
                 table.insert(upgrades, choice)
             end
-            if choice.upgradeInfo and choice.upgradeInfo.status == "unknown" then unknownGear = true end
+            if choice.upgradeInfo and choice.upgradeInfo.status == "unknown" and not unknownGear then
+                unknownGear = choice.upgradeInfo
+            end
         end
     end
     
@@ -609,8 +678,7 @@ function RewardEngine.SelectSmartChoice(choices)
     end
 
     if unknownGear then
-        services.Debug("Rewards", "Gear score unknown - halting for manual selection")
-        return nil
+        return nil, "gear_your_call", GearCallReason(unknownGear.reason)
     end
     
     -- PRIORITY 3: Item level upgrades (for leveling characters)
@@ -640,25 +708,8 @@ function RewardEngine.SelectSmartChoice(choices)
             end
         end
 
-        local info = bestUpgrade.upgradeInfo
-        if info.pawnPercentUpgrade and info.pawnPercentUpgrade > 0 then
-            -- PawnBigUpgradeThreshold = 100 is a sentinel for "no baseline / empty slot" (= 10000%).
-            -- Display it as a plain "big upgrade" rather than a nonsense percentage.
-            local pctDisplay
-            if JustQuest.Constants.IS_FOREVER then
-                pctDisplay = JustQuest.Core.GetModule("GearScoring").FormatUpgrade(
-                    info.pawnPercentUpgrade, info.baselineScore)
-            else
-                pctDisplay = info.pawnPercentUpgrade >= 99
-                    and "big upgrade (no baseline)"
-                    or string.format("%.0f%% better by stat weight", info.pawnPercentUpgrade * 100)
-            end
-            services.Debug("Rewards", string.format("PRIORITY: Stat upgrade - %s (%s)",
-                bestUpgrade.name, pctDisplay))
-        else
-            services.Debug("Rewards", string.format("PRIORITY: Upgrade - %s (+%d ilvl)",
-                bestUpgrade.name, info.difference or 0))
-        end
+        services.Debug("Rewards", string.format("Picked [%s]: %s",
+            tostring(bestUpgrade.name), PickText(bestUpgrade.upgradeInfo)))
         return bestUpgrade.index
     end
     

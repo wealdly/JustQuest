@@ -1,4 +1,4 @@
--- ContainerEngine.lua — Automated container opening for quest rewards and loot containers
+-- ContainerEngine.lua - Automated container opening for quest rewards and loot containers
 
 local ADDON_NAME, JustQuest = ...
 
@@ -17,6 +17,10 @@ local isProcessing = false
 local failedContainers = {}
 local lastScanTime = 0
 local pendingContainerUnlock = nil
+local lootWindowOpen = false
+local heldForLoot = false       -- a scan ran while the loot window was up; LOOT_CLOSED reruns it
+local skippedForCombat = false  -- a scan returned early on combat lockdown; PLAYER_REGEN_ENABLED reruns it
+local leftWithLoot = {}  -- [containerKey] = stackCount the player closed the loot window on
 local lastBagUpdateTime = 0
 local bagUpdateCount = 0
 local isBagSortActive = false
@@ -123,7 +127,7 @@ end
 -- from; a generated item list used to sit here for that and was unreachable dead weight (2,275
 -- lines) built from the very same flag it was backing up.
 --
--- info.isLocked is NOT "this is a lockbox" — the game uses it only to grey out the icon and
+-- info.isLocked is NOT "this is a lockbox" - the game uses it only to grey out the icon and
 -- block pickup/stack-split while an item is transiently in use, and a lockbox sitting in your
 -- bags reports false. The lock shows up in exactly one place: the bag item's own tooltip carries
 -- a LOCKED line (localized, and gone once a rogue picks it), which is the game's own verdict and
@@ -142,7 +146,7 @@ end
 
 local function ShouldOpen(bagID, slotID, info)
     local itemID = info.itemID
-    -- User whitelist forces open — covers loot bags that open via an on-use spell (no flag).
+    -- User whitelist forces open - covers loot bags that open via an on-use spell (no flag).
     if configCache.whitelist[itemID] then
         return true
     end
@@ -152,7 +156,7 @@ local function ShouldOpen(bagID, slotID, info)
     -- Do not open arbitrary quest items. The openable flag is set on plenty of them
     -- ("Package of Identified Plants", "Bundle of Reports"), and opening one out of
     -- quest order can consume something that isn't re-obtainable. The blacklist can't
-    -- cover this — it's a hand-curated list against a whole item class. Whitelisting
+    -- cover this - it's a hand-curated list against a whole item class. Whitelisting
     -- one explicitly still works. The quest-loot category admits only proven sources.
     local classID = select(6, C_Item.GetItemInfoInstant(itemID))
     if classID == JustQuest.Constants.ITEM_CLASS.QUESTITEM
@@ -218,7 +222,7 @@ local function RecordBagUpdate()
     DecayBagSort(currentTime)
 
     -- BAG_UPDATE from our own container opening, or while expecting quest reward
-    -- containers — not sorting. Refresh the activity time but don't count it.
+    -- containers - not sorting. Refresh the activity time but don't count it.
     if (pendingContainerUnlock and (currentTime - pendingContainerUnlock.timestamp < 2.0))
        or next(expectedContainers) then
         lastBagUpdateTime = currentTime
@@ -261,7 +265,6 @@ local function ShouldRetryContainer(containerKey)
 end
 
 local function MarkContainerFailed(containerKey, reason)
-    local maxRetries = JustQuest.Constants.LIMITS.CONTAINER_MAX_RETRIES
     local info = failedContainers[containerKey]
     if not info then
         failedContainers[containerKey] = {retryCount = 1, lastAttempt = GetTime(), firstFailureTime = GetTime(), lastReason = reason}
@@ -276,30 +279,9 @@ local function ClearContainerFailure(containerKey)
     failedContainers[containerKey] = nil
 end
 
-local function ReduceAllFailurePenalties()
-    local reduced = 0
-    local cleared = 0
-    for key, info in pairs(failedContainers) do
-        if info.retryCount > 0 then
-            info.retryCount = info.retryCount - 1
-            
-            -- If retry count reaches 0, clear the failure entirely
-            if info.retryCount == 0 then
-                failedContainers[key] = nil
-                cleared = cleared + 1
-            else
-                -- Reset timer to allow immediate retry with new backoff
-                info.lastAttempt = GetTime() - 1.0
-                reduced = reduced + 1
-            end
-        end
-    end
-end
-
 local function CleanupFailedContainers()
     local currentTime = GetTime()
     local cleaned = 0
-    local maxRetries = JustQuest.Constants.LIMITS.CONTAINER_MAX_RETRIES
     local cleanupInterval = JustQuest.Constants.TIMING.CONTAINER_CLEANUP_INTERVAL
     local staleTimeout = JustQuest.Constants.TIMING.CONTAINER_STALE_TIMEOUT
     
@@ -320,8 +302,8 @@ local function CleanupFailedContainers()
     return cleaned
 end
 
--- UseContainerItem() reports success even when nothing opened — a locked box is the everyday
--- case — so an open is only real once the item is CONSUMED: gone from the slot, replaced, or one
+-- UseContainerItem() reports success even when nothing opened - a locked box is the everyday
+-- case - so an open is only real once the item is CONSUMED: gone from the slot, replaced, or one
 -- fewer in the stack. Trusting the call instead meant a lockbox "opened" on every single scan,
 -- forever: it re-armed its own retry budget each time and reported an open that never happened.
 local function IsOpenConfirmed(info)
@@ -332,21 +314,27 @@ local function IsOpenConfirmed(info)
         or info.stackCount < pending.stackCount
 end
 
--- Settle the in-flight open. Only here does an open count, clear its failure record, or credit
--- the run summary; anything else charges a retry, which is what eventually leaves an
--- unopenable box alone.
+-- Settle the in-flight open; every outcome is decided here. Only a consumed item counts as an
+-- open, clears its failure record, or credits the run summary. An unconsumed one whose loot
+-- window showed did open - the player left loot in it - so it is parked, not charged. Anything
+-- else charges a retry, which is what eventually leaves an unopenable box alone.
 local function ResolvePending(opened)
     local pending = pendingContainerUnlock
     if not pending then return end
     pendingContainerUnlock = nil
 
     if not opened then
-        MarkContainerFailed(pending.key, "no change after use")
+        if pending.lootShown then
+            leftWithLoot[pending.key] = pending.stackCount
+        else
+            MarkContainerFailed(pending.key, "no change after use")
+        end
         return
     end
 
+    -- Only the box that opened is credited. Easing every other record here re-armed boxes the
+    -- server keeps refusing, so each open in a stack paid for another refused try.
     ClearContainerFailure(pending.key)
-    ReduceAllFailurePenalties()
     expectedContainers[pending.itemID] = nil
     lastOpenTime = 0  -- let the next container follow immediately
 
@@ -357,7 +345,7 @@ end
 -- Returns true = opened this item (stop the scan), nil = stop the scan (busy/combat/failure),
 -- false = not this one, continue to the next bag item.
 local function ProcessContainerItem(bagID, slotID, info, currentTime)
-    -- Check state FIRST — quest/gossip automation may start between scan and here.
+    -- Check state FIRST - quest/gossip automation may start between scan and here.
     local safety = GetSafetyEngine()
     if not (safety and safety.IsState("IDLE")) then return nil end
 
@@ -366,22 +354,29 @@ local function ProcessContainerItem(bagID, slotID, info, currentTime)
     if not ShouldOpen(bagID, slotID, info) then return false end
 
     local containerKey = GetContainerKey(bagID, slotID, itemID)
+    -- The player closed the loot window with loot still inside; reopening would pop it straight
+    -- back up. Resumes once the stack changes (they emptied it by hand).
+    if leftWithLoot[containerKey] == info.stackCount then return false end
+    leftWithLoot[containerKey] = nil
 
-    -- On cooldown (e.g. just used) — try a later scan.
+    -- On cooldown (e.g. just used) - try a later scan.
     local itemStart, itemDuration = C_Container.GetContainerItemCooldown(bagID, slotID)
     if itemStart and itemStart > 0 and itemDuration and itemDuration > 0 then
         return false
     end
 
-    -- Transiently in use (being moved, or our own open still in flight) — leave it this pass.
+    -- Transiently in use (being moved, or our own open still in flight) - leave it this pass.
     if info.isLocked then return false end
 
     if not ShouldRetryContainer(containerKey) then return false end
-    if InCombatLockdown() then return nil end
+    if InCombatLockdown() then
+        skippedForCombat = true
+        return nil
+    end
 
     local success, err = pcall(C_Container.UseContainerItem, bagID, slotID)
     if success then
-        -- Not an open yet — see IsOpenConfirmed. Record it as in flight and let ResolvePending
+        -- Not an open yet - see IsOpenConfirmed. Record it as in flight and let ResolvePending
         -- decide; the stack count is the only way to spot one taken from a stack of several.
         pendingContainerUnlock = {
             bagID = bagID, slotID = slotID, itemID = itemID,
@@ -397,7 +392,7 @@ local function ProcessContainerItem(bagID, slotID, info, currentTime)
 
     local errStr = tostring(err)
     if errStr:find("Action only available") or errStr:find("protected") or errStr:find("taint") then
-        -- Protected/taint failure won't clear on retry — spend the whole budget at once.
+        -- Protected/taint failure won't clear on retry - spend the whole budget at once.
         failedContainers[containerKey] = {
             retryCount = JustQuest.Constants.LIMITS.CONTAINER_MAX_RETRIES,
             lastAttempt = currentTime,
@@ -411,11 +406,17 @@ local function ProcessContainerItem(bagID, slotID, info, currentTime)
 end
 
 function ContainerEngine.OpenBagContainers()
+    -- Set before every gate, not just the loot-window one: a transient gate (modifier held,
+    -- popup, BUSY) can drop this scan while the window is up, and LOOT_CLOSED is its retry.
+    if lootWindowOpen then
+        heldForLoot = true
+    end
     if InCombatLockdown() then 
+        skippedForCombat = true
         return 
     end
     
-    -- Don't open containers during quest/gossip automation — UseContainerItem()
+    -- Don't open containers during quest/gossip automation - UseContainerItem()
     -- can taint protected frames via hardware event. Stuck-BUSY cleanup is owned
     -- by SafetyEngine's periodic recovery (state-aware, honors the currency
     -- prompt); here we just wait it out.
@@ -447,8 +448,15 @@ function ContainerEngine.OpenBagContainers()
         return
     end
     
+    -- With autoloot off (or bags full) an open shows the loot window and the box stays in the
+    -- bag until it is emptied, so neither time out the pending open nor start another one
+    -- until it closes. LOOT_CLOSED rescans.
+    if lootWindowOpen then
+        return
+    end
+
     local currentTime = GetTime()
-    
+
     -- Bypass throttle if expecting a container from quest rewards
     local hasExpectedContainer = false
     for itemID, info in pairs(expectedContainers) do
@@ -457,10 +465,6 @@ function ContainerEngine.OpenBagContainers()
         else
             hasExpectedContainer = true
         end
-    end
-    
-    if not hasExpectedContainer and currentTime - lastOpenTime < GetThrottleDelay() then 
-        return 
     end
     
     -- One open is in flight. Settle it before scanning again: consumed means it opened, and
@@ -476,6 +480,12 @@ function ContainerEngine.OpenBagContainers()
         else
             return  -- still in flight
         end
+    end
+
+    -- After the settle, not before: the 1.1s confirm check exists because a refused open fires no
+    -- events, and a throttle set above that delay turned it away before it could settle anything.
+    if not hasExpectedContainer and currentTime - lastOpenTime < GetThrottleDelay() then
+        return
     end
 
     local cleanupInterval = JustQuest.Constants.TIMING.CONTAINER_CLEANUP_INTERVAL
@@ -517,7 +527,11 @@ local function StartBagQuest()
         return
     end
     if not (C_Container and C_Container.GetContainerItemQuestInfo) then return end
-    if InCombatLockdown() or pendingContainerUnlock or IsBagSortingActive() then return end
+    if InCombatLockdown() then
+        skippedForCombat = true
+        return
+    end
+    if pendingContainerUnlock or IsBagSortingActive() then return end
     local safety = GetSafetyEngine()
     if not (safety and safety.IsState("IDLE")) then return end
     local services = GetServices()
@@ -540,9 +554,11 @@ local function StartBagQuest()
         -- Blizzard's own "!" rule (ContainerFrameItemButtonMixin:UpdateQuestItem): it begins
         -- a quest you aren't on yet.
         if questID and not quest.isActive and not triedQuestItems[questID]
-           -- Bound items only. 94 quest starters are tradeable (Darkmoon Faire decks, Battered
-           -- Hilt, keys) — using one would spend something you could sell.
-           and info.isBound then
+           -- Never spend something you could sell: a starter that is tradeable AND has a
+           -- vendor price (Darkmoon Faire decks, Battered Hilt, keys) is left alone. Story
+           -- starters that never bind and sell for nothing (treasure maps, letters, the Dire
+           -- Maul class books - about 20 in Forever) are used like bound ones.
+           and (info.isBound or info.hasNoValue) then
             local _, actionable = questEngine.GetActionableQuests({}, { { questID = questID } })
             if actionable[1] then
                 triedQuestItems[questID] = true
@@ -560,7 +576,7 @@ end
 -- ============================================================
 
 -- "Scan now". Also called by timers (post-automation, confirm, periodic), so it must not
--- record a bag update — only the real BAG_UPDATE_DELAYED event does (see RecordBagUpdate).
+-- record a bag update - only the real BAG_UPDATE_DELAYED event does (see RecordBagUpdate).
 function ContainerEngine.OnBagUpdateDelayed()
     if isProcessing then
         return
@@ -570,6 +586,14 @@ function ContainerEngine.OnBagUpdateDelayed()
     pcall(ContainerEngine.OpenBagContainers)
     pcall(StartBagQuest)
     isProcessing = false
+end
+
+-- Boxes looted mid-fight were skipped; scan once the fight ends instead of leaving them for the
+-- periodic scan. Not a bag update, so nothing is recorded. No combat re-check here: both scan
+-- paths return on InCombatLockdown themselves, and re-arm the flag if the fight resumed.
+local function ScanAfterCombat()
+    skippedForCombat = false
+    ContainerEngine.OnBagUpdateDelayed()
 end
 
 function ContainerEngine.ExpectContainer(itemID, itemName)
@@ -591,7 +615,7 @@ function ContainerEngine.OnQuestTurnedIn()
 end
 
 function ContainerEngine.OnAutomationComplete()
-    -- Called when state transitions to IDLE — wait for safe idle time before scanning
+    -- Called when state transitions to IDLE - wait for safe idle time before scanning
     -- to ensure all quest/gossip automation has fully finished.
     if not IsContainerOpeningEnabled() then return end
     
@@ -664,6 +688,33 @@ function ContainerEngine.OnItemLockChanged(bagID, slotID)
     end
 end
 
+-- A pending open lives about a second, so a loot window that shows meanwhile is ours.
+function ContainerEngine.OnLootOpened()
+    lootWindowOpen = true
+    if pendingContainerUnlock then
+        pendingContainerUnlock.lootShown = true
+    end
+end
+
+-- Rescan only when a scan ran while the window was up (held back, or dropped by a gate that may
+-- have cleared since); every corpse or node looted closes one, and most saw no bag scan.
+function ContainerEngine.OnLootClosed()
+    lootWindowOpen = false
+    local held = heldForLoot
+    heldForLoot = false
+    local pending = pendingContainerUnlock
+    if pending then
+        -- An emptied box leaves the bag just after the window closes; judge it from here.
+        if pending.lootShown then pending.timestamp = GetTime() end
+        local services = GetServices()
+        if services and services.ScheduleOnce then
+            services.ScheduleOnce("container_confirm", 1.1, ContainerEngine.OnBagUpdateDelayed)
+        end
+    elseif held then
+        ContainerEngine.OnBagUpdateDelayed()  -- the confirm timer covers the pending case
+    end
+end
+
 local eventFrame = CreateFrame("Frame")
 
 function ContainerEngine.Initialize()
@@ -679,6 +730,9 @@ function ContainerEngine.Initialize()
     eventFrame:RegisterEvent("BAG_UPDATE_DELAYED")
     eventFrame:RegisterEvent("ITEM_LOCK_CHANGED")
     eventFrame:RegisterEvent("QUEST_TURNED_IN")
+    eventFrame:RegisterEvent("LOOT_OPENED")
+    eventFrame:RegisterEvent("LOOT_CLOSED")
+    eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 
     eventFrame:SetScript("OnEvent", function(self, event, ...)
         if event == "BAG_UPDATE_DELAYED" then
@@ -689,6 +743,15 @@ function ContainerEngine.Initialize()
             ContainerEngine.OnItemLockChanged(bagID, slotID)
         elseif event == "QUEST_TURNED_IN" then
             ContainerEngine.OnQuestTurnedIn()
+        elseif event == "LOOT_OPENED" then
+            ContainerEngine.OnLootOpened()
+        elseif event == "LOOT_CLOSED" then
+            ContainerEngine.OnLootClosed()
+        elseif event == "PLAYER_REGEN_ENABLED" then
+            local services = GetServices()
+            if skippedForCombat and services and services.ScheduleOnce then
+                services.ScheduleOnce("container_after_combat", 0.5, ScanAfterCombat)
+            end
         end
     end)
     
@@ -714,6 +777,7 @@ function ContainerEngine.OnDisable()
         services.CancelScheduled("container_confirm")
         services.CancelScheduled("container_retry_after_automation")
         services.CancelScheduled("container_scan_after_automation_container")
+        services.CancelScheduled("container_after_combat")
     end
     
     if eventFrame then
@@ -726,6 +790,10 @@ function ContainerEngine.OnDisable()
     failedContainers = {}
     lastScanTime = 0
     pendingContainerUnlock = nil
+    lootWindowOpen = false
+    heldForLoot = false
+    skippedForCombat = false
+    leftWithLoot = {}
     lastBagUpdateTime = 0
     bagUpdateCount = 0
     isBagSortActive = false

@@ -3,8 +3,7 @@ tools/*_check.py. Needs `pip install lupa`.
 
 Client coverage: the Tests and checks build their own WoW stubs and run each client-dependent
 case as Retail and as WoW Forever themselves (WOW_PROJECT_ID / IS_FOREVER per case), so each
-file runs once here. Tests/ForeverGearScoring.lua also loads JustJunk, which must sit next to
-this checkout (..\\JustJunk).
+file runs once here.
 
 Run: python tools/run_lua_tests.py
 """
@@ -20,7 +19,6 @@ except ImportError:
     sys.exit("needs Lua bindings: pip install lupa")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-JUNK = os.path.join(os.path.dirname(ROOT), "JustJunk")
 
 
 def first_line(err):
@@ -33,7 +31,7 @@ def main():
     for test in sorted(glob.glob(os.path.join("Tests", "*.lua"))):
         run = lua51.LuaRuntime().eval("function(path, ...) return assert(loadfile(path))(...) end")
         try:
-            run(test, ROOT, JUNK)
+            run(test, ROOT)
             print(f"PASS {test}")
         except Exception as err:  # noqa: BLE001 - report every Lua error
             failures += 1

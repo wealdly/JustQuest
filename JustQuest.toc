@@ -1,4 +1,4 @@
-## Interface: 120105, 16001
+## Interface: 120107, 16001
 ## Title: JustQuest
 ## Notes: Automates quest acceptance, turn-in, gossip selection, reward picking, and required quest-loot containers
 ## Author: wealdly
@@ -10,6 +10,8 @@
 
 # External Libraries
 Libs\LibStub\LibStub.lua
+Libs\CallbackHandler-1.0\CallbackHandler-1.0.xml
+Libs\AceGUI-3.0\AceGUI-3.0.xml
 Libs\AceDB-3.0\AceDB-3.0.xml
 Libs\AceConfig-3.0\AceConfig-3.0.xml
 Libs\AceDBOptions-3.0\AceDBOptions-3.0.xml
@@ -23,10 +25,6 @@ Core\Config.lua
 # Shared Services
 Services\Services.lua
 Services\GameData.lua
-Services\PawnScoring.lua
-Services\PawnStatInjection.lua
-Services\ClassWeights.lua
-Services\GearScoring.lua
 
 # Database Tables
 Database\BlockedContent.lua
@@ -40,11 +38,9 @@ Engines\QuestEngine.lua
 Engines\GossipEngine.lua
 Engines\ContainerEngine.lua
 Engines\DelveEngine.lua
-Engines\GearAdvisor.lua
 
 # User Interface
 Interface\ConfigUI.lua
 Interface\AutomationIndicator.lua
 Interface\GossipFooter.lua
-Interface\GearToast.lua
 Interface\LFGQuickStart.lua

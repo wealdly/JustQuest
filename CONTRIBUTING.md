@@ -101,13 +101,14 @@ Before submitting:
 - Do not bump versions, tag, or release unless explicitly requested by the maintainer.
 - Keep `UNRELEASED.md` current during active development.
 
-When a release is requested, use `release.ps1` (same flow as JustAC):
+When a release is requested, use `release.ps1`:
 
 1. `.\release.ps1 -Version X.Y.Z` promotes `UNRELEASED.md` into `CHANGELOG.md`, bumps
    `JustQuest.toc`, and resets `UNRELEASED.md`. It prints the git commands; it does not
    commit.
-2. Review the diff, then `git commit -m "release: X.Y.Z"`, `git tag vX.Y.Z`, and
-   `git push --follow-tags`. The tag push triggers the CurseForge release workflow.
+2. Review the diff, then `git commit -m "release: X.Y.Z"`, `git tag vX.Y.Z`, `git push`,
+   and push the tag by name: `git push origin vX.Y.Z`. The tag push triggers the CurseForge
+   release workflow. Do not rely on `--follow-tags`: it skips lightweight tags.
 
 `build.ps1` produces a local test zip only and is not part of publishing.
 

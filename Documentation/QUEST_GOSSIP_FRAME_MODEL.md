@@ -129,6 +129,29 @@ QUEST_COMPLETE fires
                     └─> QuestFrame automatically hides
 ```
 
+**JustQuest's gossip loop guards** (`Engines/GossipEngine.lua`): chain depth, the per-option
+repeat history and the failed-menu fingerprint clear only where a conversation really ends.
+- A menu show resets them only when a `GOSSIP_CLOSED` came after the last auto-selection
+  (`closedSinceSelect`) and that selection is older than `RESHOW_WINDOW` (2s). A slow re-show
+  with no close in between is the server still driving the same conversation; resetting there
+  re-armed the option just taken. Any close counts, including one the server flags as
+  continuing, so re-talking to a flight master after closing its map still works.
+- `GOSSIP_CONFIRM` is not handled at all. While the game's confirm popup is up,
+  `Services.IsAutomationContextAllowed` refuses every pass (`HasActiveStaticPopup`), and that
+  gate is what keeps confirms with the player. The old `OnGossipConfirm` handler only ran if
+  our event handler beat the popup, and then it zeroed chain depth.
+- `QUEST_ACCEPTED` ends JustQuest's step (`SetState("IDLE")`, `ResetChainState`) only for the
+  quest it is accepting (`QuestEngine.IsAcceptingQuest`). It also fires for bonus objectives and
+  world quests picked up mid-conversation; a missed match is cleaned up by SafetyEngine's
+  periodic recovery. An auto-accept quest the server accepted before `QUEST_DETAIL` reached us
+  does not match either, so it relies on the same recovery.
+- `SameNPC` (pcall-guarded) treats a pair it cannot compare (a secret GUID under 12.0 taint) as
+  the same NPC. That is the fail-safe side for every caller: the failed-menu fingerprint and the
+  concluded-conversation stand-down keep leaving the menu to the player, and `OnTargetChanged`
+  keeps the loop guards. Answering "different NPC" would re-enable the walk on what may be the
+  same menu. Avoiding the comparison error and failing safe are the same decision; chain depth
+  and the failed-menu time decay remain the backstop.
+
 ---
 
 ## API Reference

@@ -3,7 +3,7 @@
 #   python tools/syntax_check.py [ROOT]
 #
 # Catches the whole class of edit mistakes that only surface as a load failure in-game:
-# unbalanced end/paren/brace, a stray keyword, a truncated table. Libs/ is skipped —
+# unbalanced end/paren/brace, a stray keyword, a truncated table. Libs/ is skipped - 
 # it's vendored third-party code, not ours to fix.
 #
 # Requires: pip install lupa
@@ -16,7 +16,7 @@ import sys
 try:
     import lupa.lua54 as lupa
 except ImportError:
-    sys.exit("lupa not installed — run: pip install lupa")
+    sys.exit("lupa not installed - run: pip install lupa")
 
 L = lupa.LuaRuntime()
 # Return only the error (nil on success) so lupa hands back a scalar rather than a tuple.

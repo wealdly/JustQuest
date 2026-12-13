@@ -4,12 +4,21 @@ This guide covers practical day-to-day development for JustQuest.
 
 ## 1. Live Development Layout
 
-Recommended layout for fast iteration:
-- Repo path: `.../Interface/AddOns/JustQuest`
-- Run WoW with this folder directly loaded.
-- Edit code, `/reload`, and verify behavior in game.
+Three places, and files only ever move one way.
+- **Checkout** — `D:\.src\WOW\addons\JustQuest`, the git repository. Edit and test here.
+- **Runtime** — `D:\.src\WOW\runtime\JustQuest\JustQuest`, the copy the game loads. Never edit it:
+  the next deploy overwrites it.
+- **Clients** — `_retail_\Interface\AddOns\JustQuest` and `_forever_\Interface\AddOns\JustQuest`
+  are junctions to the runtime, so both clients load the same files.
 
-If developing outside the addon folder, use a directory symlink so WoW still loads the live working tree.
+Validate, deploy, verify:
+1. `python tools/run_lua_tests.py` in the checkout.
+2. `python ..\..\tools\deploy.py JustQuest` prints the plan; add `--apply` to copy. It
+   copies the TOC, everything the TOC loads and every other runtime file that also exists in the
+   checkout; refuses Lua that Lua 5.1 will not compile; re-reads the runtime to confirm it matches
+   the checkout; and requires both client paths to be junctions to the runtime. Nothing is ever
+   deleted; files only in the runtime are reported.
+3. `/reload` and verify behavior in game.
 
 ## 2. Build and Packaging
 
@@ -19,9 +28,14 @@ For local package output:
 ./build.ps1
 ```
 
-Output zip is created under `dist/`.
+Output zip is created under `dist/`. `build.ps1` takes the file list from `JustQuest.toc`
+and copies the whole `Libs` folder, so a new source file only needs its TOC line.
 
-Packaging should mirror `JustQuest.toc` load order and include required libraries.
+Tests, Lua checks, deploy and release commands: [DEV_TOOLING.md](DEV_TOOLING.md).
+
+Lua static analysis: `tools/check.ps1` (whole addon) or `tools/check.ps1 <files>` before a
+commit or `/reload`. It prefers luacheck (with the API list in `.luacheckrc`) and falls back to
+a luaparser syntax check; neither binary is committed. Add no errors or new warnings.
 
 ## 3. Module Loading and Dependencies
 
@@ -49,7 +63,8 @@ if not config then return end
 Never weaken safeguards without explicit approval.
 
 Core protections:
-- Colored gossip text detection.
+- Colored gossip text halt (its UI-color scraping was removed in commit `1403eb5`; restoring
+  or replacing it needs approval).
 - Whitelist and blacklist checks.
 - Repeat protection against loops.
 - ForceGossip handling.
@@ -81,7 +96,6 @@ Apply these rules for every non-trivial change:
 - Accept quest from NPC.
 - Turn in completed quest.
 - Process gossip menu with safe options.
-- Validate colored option halt behavior.
 - Validate blacklist skip behavior.
 - Validate repeat protection under forced repeated menus.
 
@@ -108,3 +122,8 @@ Typical flow:
 3. Bump version only when instructed.
 4. Build/test package.
 5. Tag/release only when explicitly requested by maintainer.
+
+When a release is requested: `.\release.ps1 -Version X.Y.Z`, review the diff, commit,
+`git tag vX.Y.Z`, then push the branch and the tag by name (`git push origin vX.Y.Z`). The tag
+push triggers `.github/workflows/release.yml`. Do not rely on `--follow-tags`: it skips
+lightweight tags.

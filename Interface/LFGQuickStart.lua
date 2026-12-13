@@ -11,6 +11,10 @@ local QUICK_EXIT_COUNTDOWN_MESSAGE = "Exit initiated. Blizzard will show the ins
 local QUICK_EXIT_RESET_POLL_INTERVAL = 1.0
 local QUICK_EXIT_RESET_TIMEOUT = 90.0
 local QUICK_EXIT_WARN_COLOR = "|cFFFFAA00"
+-- CreateListing can refuse without firing any event, so the armed leave listener gets a
+-- deadline. Long enough for a slow server round trip.
+local QUICK_EXIT_LIST_TIMEOUT = 10.0
+local QUICK_EXIT_LIST_TIMEOUT_KEY = "lfg_quick_exit_list_timeout"
 
 local quickExitEventFrame
 local quickExitButton
@@ -20,6 +24,7 @@ local quickExitResultShown = false
 local PrintQuickExitDebug
 local CloseQuickExitWindows
 local SuppressQuickExitWindows
+local RestoreQuickExitWindows
 local SaveQuickExitButtonPosition
 -- Forward-declared: defined below but referenced by earlier functions.
 local GetConfigModule
@@ -79,6 +84,20 @@ local function UnregisterQuickExitEvents()
     if quickExitEventFrame then
         quickExitEventFrame:UnregisterAllEvents()
     end
+
+    -- The listing deadline only guards the armed listener, so it goes with it.
+    local services = JustQuest.Core.GetModule("Services")
+    if services and services.CancelScheduled then
+        services.CancelScheduled(QUICK_EXIT_LIST_TIMEOUT_KEY)
+    end
+end
+
+local function IsQuickExitListenerArmed()
+    return quickExitEventFrame and quickExitEventFrame:IsEventRegistered("LFG_LIST_ACTIVE_ENTRY_UPDATE") and true or false
+end
+
+local function HasActiveListing()
+    return C_LFGList and C_LFGList.HasActiveEntryInfo and C_LFGList.HasActiveEntryInfo() and true or false
 end
 
 local function FailQuickExit(stage, debugMessage, userMessage, options)
@@ -94,6 +113,9 @@ local function FailQuickExit(stage, debugMessage, userMessage, options)
 
     if options.closeWindows then
         CloseQuickExitWindows()
+    else
+        -- Whatever failed, the Group Finder is not left invisible and unclickable.
+        RestoreQuickExitWindows()
     end
 
     if userMessage then
@@ -170,43 +192,65 @@ end
 -- Core Functionality
 -- ============================================================
 
-local function BeginQuickExitLeaveAfterList(services)
+local function ScheduleQuickExitLeaveAfterList(services)
     local debugMsg = services and services.Debug or function() end
 
+    services.ScheduleOnce("lfg_quick_exit_leave_party", QUICK_EXIT_LEAVE_DELAY, function()
+        local leaveSuccess, leaveErr = pcall(C_PartyInfo.LeaveParty)
+        if not leaveSuccess then
+            debugMsg("LFGQuickStart", "LeaveParty after listing failed: " .. tostring(leaveErr))
+            FailQuickExit("EVENT_LEAVE", "LeaveParty after listing failed: " .. tostring(leaveErr), "Exit failed. Could not start the instance-exit countdown.")
+            return
+        end
+
+        ShowQuickExitResult(QUICK_EXIT_COUNTDOWN_MESSAGE)
+        PrintQuickExitDebug("EVENT_LEAVE", "LeaveParty after listing succeeded")
+        QueueResetInstanceAfterExit(services)
+        CloseQuickExitWindows()
+    end)
+end
+
+-- Shared by the listing event and the listing deadline, whichever sees the listing first.
+local function FinishListedExit(services, stage, message)
+    UnregisterQuickExitEvents()
+    PrintQuickExitDebug(stage, message)
+    ScheduleQuickExitLeaveAfterList(services)
+end
+
+local function BeginQuickExitLeaveAfterList(services)
     if not quickExitEventFrame then
         quickExitEventFrame = CreateFrame("Frame")
     end
 
-    quickExitEventFrame:UnregisterAllEvents()
+    UnregisterQuickExitEvents()
     quickExitEventFrame:RegisterEvent("LFG_LIST_ACTIVE_ENTRY_UPDATE")
     quickExitEventFrame:RegisterEvent("LFG_LIST_ENTRY_CREATION_FAILED")
     quickExitEventFrame:SetScript("OnEvent", function(self, event)
         if event == "LFG_LIST_ENTRY_CREATION_FAILED" then
-            self:UnregisterAllEvents()
+            UnregisterQuickExitEvents()
             FailQuickExit("EVENT_LIST", "LFG_LIST_ENTRY_CREATION_FAILED", "Exit failed. Blizzard rejected the quick-exit listing.", { closeWindows = true })
             return
         end
 
-        if not C_LFGList or not C_LFGList.HasActiveEntryInfo or not C_LFGList.HasActiveEntryInfo() then
+        if not HasActiveListing() then
             return
         end
 
-        self:UnregisterAllEvents()
-        PrintQuickExitDebug("EVENT_LIST", "Active entry detected, scheduling leave")
-        services.ScheduleOnce("lfg_quick_exit_leave_party", QUICK_EXIT_LEAVE_DELAY, function()
-            local leaveSuccess, leaveErr = pcall(C_PartyInfo.LeaveParty)
-            if not leaveSuccess then
-                debugMsg("LFGQuickStart", "LeaveParty after listing failed: " .. tostring(leaveErr))
-                FailQuickExit("EVENT_LEAVE", "LeaveParty after listing failed: " .. tostring(leaveErr), "Exit failed. Could not start the instance-exit countdown.")
-                return
-            end
-
-            ShowQuickExitResult(QUICK_EXIT_COUNTDOWN_MESSAGE)
-            PrintQuickExitDebug("EVENT_LEAVE", "LeaveParty after listing succeeded")
-            QueueResetInstanceAfterExit(services)
-            CloseQuickExitWindows()
-        end)
+        FinishListedExit(services, "EVENT_LIST", "Active entry detected, scheduling leave")
     end)
+end
+
+-- Undoes a mouse-down that prepared the listing but will never get its mouse-up: the
+-- leave listener is disarmed (or it would pull the player out of whatever group they
+-- list or join later) and the invisible Group Finder gives back keyboard focus.
+local function AbortPreparedQuickExit(reason)
+    local entryCreation = LFGListFrame and LFGListFrame.EntryCreation
+    local nameBox = entryCreation and entryCreation.Name
+    if nameBox and nameBox.ClearFocus then
+        pcall(nameBox.ClearFocus, nameBox)
+    end
+
+    return FailQuickExit("ABORT", reason, "Exit cancelled.", { closeWindows = true, unregisterEvents = true })
 end
 
 PrintQuickExitDebug = function(stage, message, isFailure)
@@ -239,7 +283,8 @@ SuppressQuickExitWindows = function()
     quickExitPVESuppressed = true
 end
 
-CloseQuickExitWindows = function()
+-- Undoes SuppressQuickExitWindows: the Group Finder is visible and clickable again.
+RestoreQuickExitWindows = function()
     if quickExitPVESuppressed and PVEFrame then
         pcall(PVEFrame.SetAlpha, PVEFrame, quickExitSavedPVEAlpha or 1)
         pcall(PVEFrame.EnableMouse, PVEFrame, quickExitSavedPVEMouseEnabled and true or false)
@@ -247,6 +292,10 @@ CloseQuickExitWindows = function()
         quickExitSavedPVEMouseEnabled = nil
         quickExitPVESuppressed = false
     end
+end
+
+CloseQuickExitWindows = function()
+    RestoreQuickExitWindows()
 
     if InCombatLockdown() then
         PrintQuickExitDebug("UI_CLOSE", "Skipped Group Finder close (in combat)")
@@ -347,11 +396,18 @@ local function PrepareQuickExitOnMouseDown()
     end
 
     -- Checked HERE, not only via LeaveInstance: a refusal there falls through to the listing
-    -- fallback below, whose whole job is to leave the party — which in a battleground is
+    -- fallback below, whose whole job is to leave the party - which in a battleground is
     -- precisely the deserter debuff the refusal exists to prevent.
     if instanceType == "pvp" or instanceType == "arena" then
         return FailQuickExit("DOWN_STATE", "PvP instance (" .. tostring(instanceType) .. ")",
             "Exit unavailable in a battleground or arena.")
+    end
+
+    -- Same reason: LeaveInstance refuses an unfinished delve, and its false would fall through
+    -- to the listing fallback, which leaves the party.
+    if services.IsUnfinishedDelve and services.IsUnfinishedDelve() then
+        return FailQuickExit("DOWN_STATE", "Unfinished delve",
+            "Finish the delve or use your hearthstone to leave.")
     end
 
     -- 1. Direct exit: LFG teleport, grouped leave, solo party leave
@@ -368,6 +424,10 @@ local function PrepareQuickExitOnMouseDown()
 
     -- 2. LFG listing fallback (solo non-LFG instance): prepare form now, execute on mouse up
 
+    -- Made invisible before it opens, not after, so the Group Finder never draws on screen
+    -- while the listing is prepared.
+    SuppressQuickExitWindows()
+
     if GroupFinderFrame and LFGListPVEStub then
         local showGroupSuccess, showGroupErr = pcall(GroupFinderFrame_ShowGroupFrame, LFGListPVEStub)
         if not showGroupSuccess then
@@ -377,10 +437,9 @@ local function PrepareQuickExitOnMouseDown()
 
     local showSuccess, showErr = pcall(PVEFrame_ShowFrame, "GroupFinderFrame", "LFGListPVEStub")
     if not showSuccess then
-        return FailQuickExit("DOWN_OPEN", "PVEFrame_ShowFrame failed: " .. tostring(showErr), "Exit failed. Could not open the quick-exit fallback.")
+        -- closeWindows restores the Group Finder's visibility, or it would stay invisible.
+        return FailQuickExit("DOWN_OPEN", "PVEFrame_ShowFrame failed: " .. tostring(showErr), "Exit failed. Could not open the quick-exit fallback.", { closeWindows = true })
     end
-
-    SuppressQuickExitWindows()
 
     local panel = LFGListFrame and LFGListFrame.CategorySelection
     local entryCreation = LFGListFrame and LFGListFrame.EntryCreation
@@ -466,6 +525,31 @@ local function ExecuteQuickExitOnMouseUp()
         PrintQuickExitDebug("UP_LIST", "ListGroupButton click sent")
     end
 
+    -- Blizzard shows WorkingCover only when CreateListing accepted the request; a refusal
+    -- fires no event at all, so without this check the listener would wait forever.
+    local workingCover = entryCreation.WorkingCover
+    local listenerArmed = IsQuickExitListenerArmed()
+    if listenerArmed and workingCover and not workingCover:IsShown() and not HasActiveListing() then
+        return FailQuickExit("UP_LIST", "CreateListing refused the request", "Exit failed. Could not list fallback group.", { closeWindows = true, unregisterEvents = true })
+    end
+
+    if services and services.ScheduleOnce and listenerArmed then
+        services.ScheduleOnce(QUICK_EXIT_LIST_TIMEOUT_KEY, QUICK_EXIT_LIST_TIMEOUT, function()
+            if not IsQuickExitListenerArmed() then
+                return
+            end
+
+            -- The listing went up but its event was missed: finish the exit rather than
+            -- leave a stray listing behind an invisible Group Finder.
+            if HasActiveListing() then
+                FinishListedExit(services, "UP_WAIT", "Listing found at timeout, scheduling leave")
+                return
+            end
+
+            FailQuickExit("UP_WAIT", "Timed out waiting for LFG_LIST_ACTIVE_ENTRY_UPDATE", "Exit failed. The quick-exit listing was never created.", { closeWindows = true, unregisterEvents = true })
+        end)
+    end
+
     PrintQuickExitDebug("UP_WAIT", "Waiting for LFG_LIST_ACTIVE_ENTRY_UPDATE")
     return true
 end
@@ -512,7 +596,7 @@ local function ShouldShowQuickExitButton()
     end
 
     -- Services.LeaveInstance refuses these outright (deserter debuff / forfeited match), so
-    -- don't offer a button that can only fail — and whose tooltip promises an immediate exit.
+    -- don't offer a button that can only fail - and whose tooltip promises an immediate exit.
     if instanceType == "pvp" or instanceType == "arena" then
         return false
     end
@@ -529,6 +613,11 @@ local function UpdateQuickExitButtonVisibility()
         ApplyInitialQuickExitPosition()
         quickExitButton:Show()
     else
+        -- Hidden between mouse-down and mouse-up: the mouse-up that would list (or clean
+        -- up) never comes, so undo what the mouse-down prepared.
+        if quickExitMouseUpAction == "list_then_leave" then
+            AbortPreparedQuickExit("Button hidden before mouse up")
+        end
         quickExitMouseUpAction = nil
         quickExitButton:Hide()
         if GameTooltip and GameTooltip:IsOwned(quickExitButton) then
@@ -555,7 +644,7 @@ end
 
 -- Soft pulsing glow sized to the button. GlowEmitterFactory's templates use
 -- fixed-size end-cap art tuned for large buttons (Enter World / Save Changes), which
--- pinches into an hourglass on a 56×22 button — so we roll a stretchable glow from
+-- pinches into an hourglass on a 56×22 button - so we roll a stretchable glow from
 -- the classic proc-glow texture instead (still native, but geometry we control).
 -- Shown until first use so new users can spot the button, then dismissed + remembered.
 local function EnsureQuickExitGlow()
@@ -614,7 +703,8 @@ local function CreateQuickExitButton()
     local buttonX = (config and config.Get("lfgQuickExit", "buttonX")) or 280
     local buttonY = (config and config.Get("lfgQuickExit", "buttonY")) or -120
 
-    local button = CreateFrame("Button", "JustQuestQuickExitButton", UIParent, "BackdropTemplate")
+    -- The game's own red panel button, so it reads as part of the UI.
+    local button = CreateFrame("Button", "JustQuestQuickExitButton", UIParent, "UIPanelButtonTemplate")
     if not button then
         return
     end
@@ -633,21 +723,7 @@ local function CreateQuickExitButton()
     button:EnableMouse(true)
     button:RegisterForClicks("LeftButtonDown", "LeftButtonUp", "RightButtonUp")
     button:RegisterForDrag("RightButton")
-    button:SetBackdrop({
-        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-        tile = true,
-        tileSize = 8,
-        edgeSize = 4,
-        insets = { left = 1, right = 1, top = 1, bottom = 1 },
-    })
-    button:SetBackdropColor(0.18, 0.22, 0.26, 0.88)
-    button:SetBackdropBorderColor(0.66, 0.72, 0.78, 0.95)
-
-    local label = button:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    label:SetPoint("CENTER", button, "CENTER", 0, 0)
-    label:SetText("Exit")
-    button.label = label
+    button:SetText("Exit")
 
     button:SetScript("OnDragStart", function(self)
         self:StartMoving()
@@ -658,7 +734,8 @@ local function CreateQuickExitButton()
         SaveQuickExitButtonPosition()
     end)
 
-    button:SetScript("OnMouseDown", function(_, mouseButton)
+    -- Hooked, not set: the template draws its pressed state from these same scripts.
+    button:HookScript("OnMouseDown", function(_, mouseButton)
         if mouseButton ~= "LeftButton" then
             return
         end
@@ -667,7 +744,7 @@ local function CreateQuickExitButton()
         PrepareQuickExitOnMouseDown()
     end)
 
-    button:SetScript("OnMouseUp", function(_, mouseButton)
+    button:HookScript("OnMouseUp", function(_, mouseButton)
         if mouseButton ~= "LeftButton" then
             return
         end
@@ -675,18 +752,30 @@ local function CreateQuickExitButton()
         ExecuteQuickExitOnMouseUp()
     end)
 
+    -- Laid out the way the game's own tooltips are: a white title, gold description, and the
+    -- how-to in green.
+    local TIP_TITLE = "Quick Exit"
+    local TIP_LINES = {
+        "In a dungeon group, a delve, or with others: leaves at once.",
+        "Alone in an instance: starts the one-minute exit countdown.",
+    }
+    local TIP_HOW = "Right-drag to move."
     button:SetScript("OnEnter", function(self)
-        self:SetBackdropColor(0.24, 0.29, 0.33, 0.94)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:AddLine("JustQuest Quick Exit", 1, 1, 1)
-        GameTooltip:AddLine("LFG/delve/grouped: exits immediately", 0.8, 0.8, 0.8, true)
-        GameTooltip:AddLine("Solo instance: starts 1-min exit countdown", 0.8, 0.8, 0.8, true)
-        GameTooltip:AddLine("Right-drag: Move button", 0.8, 0.8, 0.8, true)
+        local native = GameTooltip_SetTitle and GameTooltip_AddNormalLine and GameTooltip_AddInstructionLine
+        if native then GameTooltip_SetTitle(GameTooltip, TIP_TITLE) else GameTooltip:AddLine(TIP_TITLE, 1, 1, 1) end
+        for _, line in ipairs(TIP_LINES) do
+            if native then GameTooltip_AddNormalLine(GameTooltip, line) else GameTooltip:AddLine(line, nil, nil, nil, true) end
+        end
+        if native then
+            GameTooltip_AddInstructionLine(GameTooltip, TIP_HOW)
+        else
+            GameTooltip:AddLine(TIP_HOW, 0.1, 1, 0.1, true)
+        end
         GameTooltip:Show()
     end)
 
-    button:SetScript("OnLeave", function(self)
-        self:SetBackdropColor(0.18, 0.22, 0.26, 0.88)
+    button:SetScript("OnLeave", function()
         GameTooltip:Hide()
     end)
 

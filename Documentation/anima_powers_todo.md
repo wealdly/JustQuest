@@ -4,7 +4,7 @@ Every spell carrying `SpellLabel.LabelID == 630` (the roguelike-run power marker
 
 1831 labelled spells -> 1111 distinct powers (uncurated only).
 
-`ids` lists every spell id sharing this description — **all of them need a score**, since the game may offer any one. Bold ids are already in AnimaPowerDB.
+`ids` lists every spell id sharing this description - **all of them need a score**, since the game may offer any one. Bold ids are already in AnimaPowerDB.
 
 | ids | name | description |
 |---|---|---|

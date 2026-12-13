@@ -20,6 +20,8 @@ local function Context(forever)
     end
     e.GetQuestItemInfo = function() return "Test" end
     e.GetQuestMoneyToGet = function() return c.payment or 0 end
+    e.GetQuestID = function() return c.questID or 1 end
+    e.GetNumQuestLogChoices = function() return c.logChoices or 0 end
     e.GetQuestReward = function(index) table.insert(c.selected, index or 0) end
     e.QuestFrameRewardPanel = { IsShown = function() return true end }
     e.Enum = { TooltipDataLineType = {
@@ -270,6 +272,75 @@ Test("single-choice payment guard is unchanged", function()
     c.reward.ProcessQuestReward(true)
     Equal(#c.selected, 0)
     Equal(c.reason, "expensive_quest_requires_payment")
+end)
+
+-- Item/ItemXItemEffect/ItemEffect joins, Forever 1.60.1.71309: three books, one per gathering
+-- tradeskill, each teaching its skill on use. No vendor price.
+local function TradeskillBooks(c)
+    c:Add(1, { itemID = 247840, class = 0, subclass = 8, price = 0, spell = "Mining Skill", spellID = 1245608 })
+    c:Add(2, { itemID = 247841, class = 0, subclass = 8, price = 0, spell = "Herbalism Skill", spellID = 1245609 })
+    c:Add(3, { itemID = 247846, class = 0, subclass = 8, price = 0, spell = "Skinning Skill", spellID = 1245610 })
+end
+for _, early in ipairs({ 0, 1 }) do
+    Test("panel choice count read early (" .. early .. ") waits, then leaves the choice alone", function()
+        local c = Context()
+        TradeskillBooks(c)
+        c.choices, c.logChoices = early, 3
+        c.reward.ProcessQuestReward(true)
+        Equal(#c.selected, 0)
+        assert(c.timers.reward_data_retry, "no re-check scheduled")
+        c.choices = 3
+        c.timers.reward_data_retry()
+        Equal(#c.selected, 0)
+        Equal(c.reason, "special_reward_choice")
+    end)
+    Test("panel choice count that never arrives (" .. early .. ") halts without claiming", function()
+        local c = Context()
+        TradeskillBooks(c)
+        c.choices, c.logChoices = early, 3
+        c.reward.ProcessQuestReward(true)
+        c.now = c.now + 2
+        c.timers.reward_data_retry()
+        Equal(#c.selected, 0)
+        Equal(c.reason, "reward_choices_not_loaded")
+    end)
+    Test("final action boundary rejects a contradicted choice count (" .. early .. ")", function()
+        local c = Context()
+        c.choices, c.logChoices = early, 3
+        c.reward.SelectReward(early == 1 and 1 or nil)
+        Equal(#c.selected, 0)
+        Equal(c.reason, "reward_choices_not_loaded")
+    end)
+end
+Test("early choice count resolving to ordinary rewards is still ranked", function()
+    local c = Context()
+    c.choices, c.logChoices = 0, 2
+    c.reward.ProcessQuestReward(true)
+    Equal(#c.selected, 0)
+    c.choices = 2
+    c.timers.reward_data_retry()
+    Equal(c.selected[1], 2)
+end)
+Test("agreeing quest log leaves single and guaranteed rewards automatic", function()
+    local c = Context()
+    c.choices, c.logChoices = 1, 1
+    c.reward.ProcessQuestReward(true)
+    Equal(c.selected[1], 1)
+    local d = Context()
+    d.choices, d.logChoices = 0, 0
+    d.reward.ProcessQuestReward(true)
+    Equal(d.selected[1], 0)
+end)
+Test("quest outside the log or a failing log read is no second opinion", function()
+    local c = Context()
+    c.choices, c.logChoices, c.questID = 1, 3, 0
+    c.reward.ProcessQuestReward(true)
+    Equal(c.selected[1], 1)
+    local d = Context()
+    d.choices = 0
+    d.env.GetNumQuestLogChoices = function() error("no such quest") end
+    d.reward.ProcessQuestReward(true)
+    Equal(d.selected[1], 0)
 end)
 
 -- Item/ItemXItemEffect/ItemEffect joins, Forever 1.60.1.70790, wago.tools/db2.

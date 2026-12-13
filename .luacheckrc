@@ -1,0 +1,196 @@
+-- .luacheckrc - static analysis config for JustQuest (World of Warcraft addon, Lua 5.1)
+--
+-- Run:  tools/check.ps1
+--
+-- read_globals below is harvested from the addon's actual API usage. A NEW undefined
+-- global (a typo'd WoW API, or a `local` you forgot to declare) is not in this list, so
+-- luacheck flags it. Do not add a name here just to silence a warning without
+-- confirming the API really exists.
+
+std = "lua51"
+max_line_length = false
+
+exclude_files = { "Libs/", "dist/", "tools/", "Tests/" }
+
+-- Intentional writable globals: SavedVariables, slash command registration, the `_`
+-- throwaway, and WoW's global dialog registry.
+globals = {
+  "_",
+  "JustQuestDB",
+  "SLASH_JUSTQUEST1",
+  "SLASH_JUSTQUEST2",
+  "SLASH_JUSTQUESTLEAVE1",
+  "SlashCmdList",
+  "StaticPopupDialogs",
+}
+
+-- Noise codes suppressed (cosmetic or idiomatic for WoW callback code). Kept ON:
+-- 113/143 (undefined global/field), 211 (unused local), 111/112 (accidental globals).
+ignore = {
+  "211/ADDON_NAME", -- `local ADDON_NAME, ns = ...` file header
+  "212",  -- unused argument (WoW callback signatures pass args we ignore)
+  "213",  -- unused loop variable
+  "421",  -- shadowing a local
+  "431",  -- shadowing an upvalue
+  "432",  -- shadowing an upvalue argument
+  "542",  -- empty if branch
+  "611",  -- line contains only whitespace
+  "612",  -- line contains trailing whitespace
+  "614",  -- trailing whitespace in a comment
+}
+
+-- WoW API, FrameXML and the optional integrations read only when installed
+-- (Questie, QuestieLoader, LibQuestieDB).
+read_globals = {
+  "AcceptQuest",
+  "BACKPACK_CONTAINER",
+  "BreakUpLargeNumbers",
+  "CANCEL",
+  "C_AddOns",
+  "C_Container",
+  "C_DelvesUI",
+  "C_GossipInfo",
+  "C_Item",
+  "C_LFGList",
+  "C_Map",
+  "C_MountJournal",
+  "C_PartyInfo",
+  "C_PetJournal",
+  "C_PlayerChoice",
+  "C_QuestLine",
+  "C_QuestLog",
+  "C_QuestOffer",
+  "C_Timer",
+  "C_TooltipInfo",
+  "C_ToyBox",
+  "C_TradeSkillUI",
+  "CanCancelScene",
+  "CanDualWield",
+  "RED_FONT_COLOR",
+  "CinematicFrame_CancelCinematic",
+  "CloseQuest",
+  "CompleteQuest",
+  "ConfirmAcceptQuest",
+  "CreateFrame",
+  "ERR_QUEST_LOG_FULL",
+  "Enum",
+  "GameTooltip",
+  "GameTooltip_AddInstructionLine",
+  "GameTooltip_AddNormalLine",
+  "GameTooltip_SetTitle",
+  "GetActiveQuestID",
+  "GetActiveTitle",
+  "GetAutoQuestPopUp",
+  "GetAvailableQuestInfo",
+  "GetAvailableTitle",
+  "GetAverageItemLevel",
+  "GetBindingKey",
+  "GetBindingText",
+  "GetCursorPosition",
+  "GetInstanceInfo",
+  "GetInventoryItemLink",
+  "GetItemInfo",
+  "GetMoney",
+  "GetNumActiveQuests",
+  "GetNumAutoQuestPopUps",
+  "GetNumAvailableQuests",
+  "GetNumGroupMembers",
+  "GetNumQuestChoices",
+  "GetNumQuestCurrencies",
+  "GetNumQuestItems",
+  "GetNumQuestLogChoices",
+  "GetNumQuestRewards",
+  "GetObjectiveText",
+  "GetQuestID",
+  "GetQuestItemInfo",
+  "GetQuestItemInfoLootType",
+  "GetQuestItemLink",
+  "GetQuestLogLeaderBoard",
+  "GetQuestMoneyToGet",
+  "GetQuestReward",
+  "GetRealZoneText",
+  "GetTime",
+  "GetTitleText",
+  "GossipFrame",
+  "GroupFinderFrame",
+  "GroupFinderFrame_ShowGroupFrame",
+  "HasOverrideActionBar",
+  "HasVehicleActionBar",
+  "HideUIPanel",
+  "InCombatLockdown",
+  "IsAltKeyDown",
+  "IsControlKeyDown",
+  "IsEquippableItem",
+  "IsInCinematicScene",
+  "IsInGroup",
+  "IsInInstance",
+  "IsInRaid",
+  "IsPlayerSpell",
+  "IsPossessBarVisible",
+  "IsQuestCompletable",
+  "IsQuestItemHidden",
+  "IsShiftKeyDown",
+  "IsUsableItem",
+  "LE_GAME_ERR_QUEST_LOG_FULL",
+  "LE_PARTY_CATEGORY_INSTANCE",
+  "LFGListCategorySelection_SelectCategory",
+  "LFGListEntryCreation_ListGroup",
+  "LFGListEntryCreation_OnPlayStyleSelectedInternal",
+  "LFGListEntryCreation_Show",
+  "LFGListEntryCreation_UpdateValidState",
+  "LFGListFrame",
+  "LFGListPVEStub",
+  "LFGTeleport",
+  "LOCKED",
+  "LibQuestieDB",
+  "LibStub",
+  "MinimapCluster",
+  "MovieFrame",
+  "NUM_TOTAL_EQUIPPED_BAG_SLOTS",
+  "PVEFrame",
+  "PVEFrame_ShowFrame",
+  "PlaySound",
+  "PlayerChoiceFrame",
+  "QuestFrame",
+  "QuestFrameDetailPanel",
+  "QuestFrameGreetingPanel",
+  "QuestFrameProgressPanel",
+  "QuestFrameRewardPanel",
+  "QuestGetAutoAccept",
+  "QuestIsFromAreaTrigger",
+  "QuestLogPopupDetailFrame",
+  "Questie",
+  "QuestieLoader",
+  "QueueStatusButton",
+  "RemoveAutoQuestPopUp",
+  "ResetInstances",
+  "SPEED",
+  "SelectActiveQuest",
+  "SelectAvailableQuest",
+  "Settings",
+  "ShowQuestComplete",
+  "ShowQuestOffer",
+  "StaticPopup_Hide",
+  "StaticPopup_Show",
+  "StaticPopup_Visible",
+  "TooltipUtil",
+  "UIErrorsFrame",
+  "UIParent",
+  "UnitClass",
+  "UnitGUID",
+  "UnitHasVehicleUI",
+  "UnitInVehicle",
+  "UnitIsDeadOrGhost",
+  "UnitLevel",
+  "UnitName",
+  "UnitPosition",
+  "WOW_PROJECT_CAMELOT",
+  "WOW_PROJECT_ID",
+  "bit",
+  "date",
+  "debugprofilestop",
+  "issecretvalue",
+  "strsplit",
+  "tinsert",
+  "wipe",
+}

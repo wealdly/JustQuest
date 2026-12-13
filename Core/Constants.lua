@@ -24,7 +24,6 @@ JustQuest.Constants.QUEST_TAGS = {
 -- every ranged reward as filling an empty slot. Forever keeps vanilla's ranged slot (18), which
 -- also takes thrown weapons and relics (librams, idols, totems).
 local RANGED_SLOT = JustQuest.Constants.IS_FOREVER and 18 or 16
-JustQuest.Constants.RANGED_SLOT = RANGED_SLOT
 
 JustQuest.Constants.EQUIPMENT_SLOTS = {
     INVTYPE_HEAD = 1, 
@@ -54,13 +53,16 @@ if JustQuest.Constants.IS_FOREVER then
     JustQuest.Constants.EQUIPMENT_SLOTS.INVTYPE_RELIC  = RANGED_SLOT
 end
 
--- GetItemInfo return value 14
+-- GetItemInfo return value 14 (Enum.ItemBind; 5 and 6 are unused)
 JustQuest.Constants.BIND_TYPES = {
     NONE = 0,
     PICKUP = 1,
     EQUIP = 2,   -- BoE — has auction house value
     USE = 3,
     QUEST = 4,
+    ACCOUNT = 7,               -- bound to the WoW account
+    WARBAND = 8,               -- Warbound (Battle.net account)
+    WARBAND_UNTIL_EQUIP = 9,   -- Warbound until equipped: tradeable across the warband until worn
 }
 
 -- Enum.ItemClass values (locale-independent, from ItemConstantsDocumentation)
@@ -132,7 +134,9 @@ JustQuest.Constants.TIMING = {
     -- automation steps (one server round-trip), NOT the whole loop — _lastProcessingTime
     -- updates every step, so a stall only grows the gap when a step's reply never comes.
     -- A normal step is well under a second, so ~1.5s already clears worst-case latency.
-    QUEST_PROCESSING_TIMEOUT = 1.5,
+    -- The quest-step timeout keeps the 3.0s it has always run with: QuestEngine reads it
+    -- directly, because GetTiming would halve it in fast mode.
+    QUEST_PROCESSING_TIMEOUT = 3.0,
     AUTO_RECOVERY_TIMEOUT = 1.5,
     REINTERACT_QUEST_WINDOW = 0.5,
     
@@ -184,6 +188,42 @@ JustQuest.Constants.LIMITS = {
 -- Default Configuration
 -- ============================================================
 
+-- Built-in gossip blacklist keywords. Kept out of DEFAULTS so AceDB never merges a saved list
+-- into this array (a removed keyword came back at the next login); the player's changes are
+-- stored as gossip.blacklistAdded / blacklistRemoved and Config.GetGossipBlacklist joins them.
+JustQuest.Constants.GOSSIP_BLACKLIST_DEFAULTS = {
+    -- Teleportation / portals (instant travel without confirmation)
+    "teleport me",
+    "teleport to",
+    "teleport us",
+    "send me to",
+    "take me to",
+    "transport me",
+    "transport to",
+    "portal to",
+    "open a portal",
+    "open portal",
+    "wormhole",
+    -- Timeline / phase changes
+    "travel back in time",
+    "travel to the past",
+    "travel to another",
+    -- Instanced-content commitments: a dialog option that puts you INSIDE
+    -- something, at a difficulty you didn't pick. The delve difficulty picker
+    -- gets a frame-level guard (Constants.INTERFERING_FRAMES) because it is a
+    -- custom frame; these are plain gossip menus with the same consequence.
+    -- ponytail: matched by boss name, which is as locale-stable as gossip text
+    -- gets. If a menu slips through, add its wording here — there is no
+    -- server-side flag for "this option enters instanced content".
+    "zekvir",
+    -- Story / campaign skips (permanent choices)
+    "i have heard this tale before",
+    "i have heard this story before",
+    "skip the campaign",
+    "skip the first three chapters",
+    "skip chapter",
+}
+
 JustQuest.Constants.DEFAULTS = {
     profile = {
         enabled = true,
@@ -201,8 +241,6 @@ JustQuest.Constants.DEFAULTS = {
             acceptTrivial = true,
             autoReward = false,
             simpleRewardMode = false,
-            usePawnScoring = true,   -- use Pawn stat-weight scoring when Pawn is installed
-            pawnUseLootSpec = true,  -- follow Loot Specialization setting for Pawn scale selection
             currencyQuestWhitelist = {},  -- quests allowed to auto-spend currencies
             acceptAccountCompleted = true,
             acceptQuestItems = true,
@@ -216,38 +254,10 @@ JustQuest.Constants.DEFAULTS = {
             enabled = true,
             aggressive = true,  -- auto-advance any gossip option to reach quests; false = conservative (quest-flagged / single Blizzard-service step only)
             whitelist = {},
-            blacklist = {
-                -- Teleportation / portals (instant travel without confirmation)
-                "teleport me",
-                "teleport to",
-                "teleport us",
-                "send me to",
-                "take me to",
-                "transport me",
-                "transport to",
-                "portal to",
-                "open a portal",
-                "open portal",
-                "wormhole",
-                -- Timeline / phase changes
-                "travel back in time",
-                "travel to the past",
-                "travel to another",
-                -- Instanced-content commitments: a dialog option that puts you INSIDE
-                -- something, at a difficulty you didn't pick. The delve difficulty picker
-                -- gets a frame-level guard (Constants.INTERFERING_FRAMES) because it is a
-                -- custom frame; these are plain gossip menus with the same consequence.
-                -- ponytail: matched by boss name, which is as locale-stable as gossip text
-                -- gets. If a menu slips through, add its wording here — there is no
-                -- server-side flag for "this option enters instanced content".
-                "zekvir",
-                -- Story / campaign skips (permanent choices)
-                "i have heard this tale before",
-                "i have heard this story before",
-                "skip the campaign",
-                "skip the first three chapters",
-                "skip chapter",
-            },
+            -- The player's changes to GOSSIP_BLACKLIST_DEFAULTS, keyed by keyword. Sets, not a
+            -- saved array: AceDB merges a saved array into a default one index by index.
+            blacklistAdded = {},
+            blacklistRemoved = {},
         },
         
         containers = {
@@ -262,19 +272,6 @@ JustQuest.Constants.DEFAULTS = {
             openQuestLoot = true, -- only containers supplying unfinished accepted quest objectives
             whitelist = {},
             blacklist = {},
-        },
-
-        gearSwap = {
-            advisorEnabled = false,  -- Pawn-powered upgrade advisor (recommend best gear you own)
-            autoEquip = false,       -- advisor: auto-equip upgrades as you loot (else advise only)
-            minUpgradePct = 5,       -- advisor: ignore upgrades smaller than this percent
-            weightItemLevel = false, -- expose Item Level as a weightable Pawn stat (opt-in, global)
-            foreverPawnScales = {}, -- WoW Forever: selected Pawn scale per character
-            announce = true,         -- on-screen toast + sound when gear is equipped/recommended
-            respectEquipmentSets = true, -- don't offer to replace gear belonging to a saved equipment set
-            protectProfessionGear = true, -- don't offer to replace an equipped fishing pole / profession tool
-            ignoreItems = {},        -- persistent "never recommend" list (itemID -> name)
-            roles = {},              -- WoW Forever: "Name-Realm" -> gear role (see ClassWeights)
         },
 
         delve = {
@@ -307,22 +304,13 @@ JustQuest.Constants.DEFAULTS = {
         
         -- Auto-generated from TIMING table
         advanced = {},
-	}
+    }
 }
 
-local function GenerateAdvancedDefaults()
-    local advanced = JustQuest.Constants.DEFAULTS.profile.advanced
-    
-    for key, value in pairs(JustQuest.Constants.TIMING) do
-        local camelKey = key:sub(1,1):lower() .. key:sub(2):gsub("_(.)", function(c) return c:upper() end)
-        advanced[camelKey] = value
-    end
-    
-    advanced.timingMultiplier = 1.0
-    advanced.chainDepth = JustQuest.Constants.LIMITS.CHAIN_DEPTH
-end
-
-GenerateAdvancedDefaults()
+-- Only the advanced settings the options page exposes get defaults. Timing values stay in
+-- TIMING; a setting with no default (autoRecoveryTimeout) falls back to its TIMING value.
+JustQuest.Constants.DEFAULTS.profile.advanced.timingMultiplier = 1.0
+JustQuest.Constants.DEFAULTS.profile.advanced.chainDepth = JustQuest.Constants.LIMITS.CHAIN_DEPTH
 
 
 -- Non-quest/gossip NPC frames — automation halts if any are visible
@@ -365,8 +353,8 @@ JustQuest.Constants.INTERFERING_FRAMES = {
 -- ============================================================
 
 JustQuest.Constants.EVENTS = {
-	QUEST_DETAIL = "QUEST_DETAIL",
-	QUEST_PROGRESS = "QUEST_PROGRESS", 
+    QUEST_DETAIL = "QUEST_DETAIL",
+    QUEST_PROGRESS = "QUEST_PROGRESS", 
     QUEST_COMPLETE = "QUEST_COMPLETE",
     QUEST_AUTOCOMPLETE = "QUEST_AUTOCOMPLETE",
     QUEST_GREETING = "QUEST_GREETING",
@@ -382,50 +370,47 @@ JustQuest.Constants.EVENTS = {
     PLAYER_CHOICE_CLOSE = "PLAYER_CHOICE_CLOSE",
     
     GOSSIP_SHOW = "GOSSIP_SHOW",
-    GOSSIP_CONFIRM = "GOSSIP_CONFIRM",
-    GOSSIP_CONFIRM_CANCEL = "GOSSIP_CONFIRM_CANCEL",
     GOSSIP_CLOSED = "GOSSIP_CLOSED",
     GOSSIP_OPTIONS_REFRESHED = "GOSSIP_OPTIONS_REFRESHED",
     
     MODIFIER_STATE_CHANGED = "MODIFIER_STATE_CHANGED",
     PLAYER_TARGET_CHANGED = "PLAYER_TARGET_CHANGED",
     
-	CINEMATIC_START = "CINEMATIC_START",
+    CINEMATIC_START = "CINEMATIC_START",
     PLAY_MOVIE = "PLAY_MOVIE"
 }
 
 JustQuest.Constants.BYPASS_SAFETY_EVENTS = {
-	-- Quest lifecycle events — these fire while frames may already be closing
-	-- or without any NPC interaction frame at all (popup quests, proximity triggers).
-	-- Each handler performs its own CanAutomate() / safety gate internally.
-	[JustQuest.Constants.EVENTS.QUEST_DETAIL] = true,
-	[JustQuest.Constants.EVENTS.QUEST_PROGRESS] = true,
-	[JustQuest.Constants.EVENTS.QUEST_COMPLETE] = true,
-	[JustQuest.Constants.EVENTS.QUEST_AUTOCOMPLETE] = true,
-	[JustQuest.Constants.EVENTS.QUEST_FINISHED] = true,
-	[JustQuest.Constants.EVENTS.QUEST_ACCEPTED] = true,
-	[JustQuest.Constants.EVENTS.QUEST_TURNED_IN] = true,
-	[JustQuest.Constants.EVENTS.QUEST_LOG_UPDATE] = true,
-	-- Teardown / recovery — the standard gate requires an interaction frame to be
-	-- OPEN, which is exactly what these events report is no longer true (or has been
-	-- replaced by a vendor/trainer frame). Gating them drops the only cleanup pass:
-	-- per-conversation option and chain-depth state carries into the next NPC until
-	-- nothing is auto-selectable, and fast mode never restores alpha, leaving an
-	-- open-but-invisible frame that only walking out of range clears. Each handler is
-	-- cleanup and self-gates before touching an in-flight chain.
-	[JustQuest.Constants.EVENTS.GOSSIP_CLOSED] = true,
-	[JustQuest.Constants.EVENTS.GOSSIP_CONFIRM_CANCEL] = true,
-	[JustQuest.Constants.EVENTS.PLAYER_CHOICE_CLOSE] = true,
-	-- A party member's shared escort quest: no NPC frame is open and the game's own
-	-- confirm popup is up, so the standard gate always refused it. Self-gates.
-	[JustQuest.Constants.EVENTS.QUEST_ACCEPT_CONFIRM] = true,
-	["PLAYER_ENTERING_WORLD"] = true,
-	-- Instant state management — must always fire
-	[JustQuest.Constants.EVENTS.MODIFIER_STATE_CHANGED] = true,
-	[JustQuest.Constants.EVENTS.PLAYER_TARGET_CHANGED] = true,
-	-- Control-state entry (vehicle / possess / override action bar): must fire even
-	-- while the vehicle UI is active so automation can stand down before it desyncs.
-	["UNIT_ENTERED_VEHICLE"] = true,
-	["UPDATE_OVERRIDE_ACTIONBAR"] = true,
-	["UPDATE_POSSESS_BAR"] = true,
+    -- Quest lifecycle events — these fire while frames may already be closing
+    -- or without any NPC interaction frame at all (popup quests, proximity triggers).
+    -- Each handler performs its own CanAutomate() / safety gate internally.
+    [JustQuest.Constants.EVENTS.QUEST_DETAIL] = true,
+    [JustQuest.Constants.EVENTS.QUEST_PROGRESS] = true,
+    [JustQuest.Constants.EVENTS.QUEST_COMPLETE] = true,
+    [JustQuest.Constants.EVENTS.QUEST_AUTOCOMPLETE] = true,
+    [JustQuest.Constants.EVENTS.QUEST_FINISHED] = true,
+    [JustQuest.Constants.EVENTS.QUEST_ACCEPTED] = true,
+    [JustQuest.Constants.EVENTS.QUEST_TURNED_IN] = true,
+    [JustQuest.Constants.EVENTS.QUEST_LOG_UPDATE] = true,
+    -- Teardown / recovery — the standard gate requires an interaction frame to be
+    -- OPEN, which is exactly what these events report is no longer true (or has been
+    -- replaced by a vendor/trainer frame). Gating them drops the only cleanup pass:
+    -- per-conversation option and chain-depth state carries into the next NPC until
+    -- nothing is auto-selectable, and fast mode never restores alpha, leaving an
+    -- open-but-invisible frame that only walking out of range clears. Each handler is
+    -- cleanup and self-gates before touching an in-flight chain.
+    [JustQuest.Constants.EVENTS.GOSSIP_CLOSED] = true,
+    [JustQuest.Constants.EVENTS.PLAYER_CHOICE_CLOSE] = true,
+    -- A party member's shared escort quest: no NPC frame is open and the game's own
+    -- confirm popup is up, so the standard gate always refused it. Self-gates.
+    [JustQuest.Constants.EVENTS.QUEST_ACCEPT_CONFIRM] = true,
+    ["PLAYER_ENTERING_WORLD"] = true,
+    -- Instant state management — must always fire
+    [JustQuest.Constants.EVENTS.MODIFIER_STATE_CHANGED] = true,
+    [JustQuest.Constants.EVENTS.PLAYER_TARGET_CHANGED] = true,
+    -- Control-state entry (vehicle / possess / override action bar): must fire even
+    -- while the vehicle UI is active so automation can stand down before it desyncs.
+    ["UNIT_ENTERED_VEHICLE"] = true,
+    ["UPDATE_OVERRIDE_ACTIONBAR"] = true,
+    ["UPDATE_POSSESS_BAR"] = true,
 }

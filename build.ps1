@@ -1,83 +1,112 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2025-2026 wealdly
 # Build script for JustQuest distribution package
-# Run: .\build.ps1
+# Run: .\build.ps1 (input paths are relative to this script, not the working directory)
 
+$ErrorActionPreference = "Stop"
 $addonName = "JustQuest"
-$version = (Get-Content "JustQuest.toc" | Select-String "## Version:" | ForEach-Object { $_ -replace "## Version:\s*", "" }).Trim()
-if (-not $version) { $version = "dev" }
+$tocPath = Join-Path $PSScriptRoot "JustQuest.toc"
+$tocLines = Get-Content -LiteralPath $tocPath
+$versions = @($tocLines | Where-Object { $_ -match '^## Version:\s*' } |
+    ForEach-Object { ($_ -replace '^## Version:\s*', '').Trim() })
+if ($versions.Count -ne 1 -or [string]::IsNullOrWhiteSpace($versions[0])) {
+    throw "JustQuest.toc must contain exactly one non-empty Version field."
+}
+$version = $versions[0]
+if ($version.IndexOfAny([System.IO.Path]::GetInvalidFileNameChars()) -ge 0) {
+    throw "JustQuest.toc contains a version that is not a valid filename."
+}
 
 # Output to a "dist" folder inside the addon
 $distDir = Join-Path $PSScriptRoot "dist"
-$tempDir = Join-Path $env:TEMP "$addonName-build"
+$buildID = [guid]::NewGuid().ToString("N")
+$tempDir = Join-Path ([System.IO.Path]::GetTempPath()) "$addonName-build-$buildID"
 $outputDir = Join-Path $tempDir $addonName
 $zipFile = Join-Path $distDir "$addonName-$version.zip"
+$pendingZip = Join-Path $distDir ".$addonName-$buildID.zip"
 
-# Clean previous build
-if (Test-Path $tempDir) { Remove-Item $tempDir -Recurse -Force }
-if (Test-Path $zipFile) { Remove-Item $zipFile -Force }
+# Derive addon source files from JustQuest.toc (single source of truth for load order).
+# Libs entries are excluded here - the Libs folder is copied as a directory below.
+$tocFiles = @($tocLines | ForEach-Object { $_.Trim() } |
+    Where-Object { $_ -notmatch '^#' -and $_ -ne '' })
+$addonFiles = @($tocFiles | Where-Object { $_ -notmatch '^Libs[\\/]' })
+$coreFiles = @("JustQuest.toc", "LICENSE", "README.md") + $addonFiles
 
-# Create directories
-New-Item -ItemType Directory -Path $distDir -Force | Out-Null
-New-Item -ItemType Directory -Path $outputDir -Force | Out-Null
-
-Write-Host "Building $addonName v$version..." -ForegroundColor Cyan
-
-# Core addon files (explicit list matching .toc load order)
-$coreFiles = @(
-    "JustQuest.toc",
-    "Libs\LibStub\LibStub.lua",
-    "Libs\AceDB-3.0\AceDB-3.0.xml",
-    "Libs\AceConfig-3.0\AceConfig-3.0.xml",
-    "Libs\AceDBOptions-3.0\AceDBOptions-3.0.xml",
-    "Libs\AceTimer-3.0\AceTimer-3.0.xml",
-    "Core\Constants.lua",
-    "Core\Core.lua",
-    "Core\Config.lua",
-    "Services\Services.lua",
-    "Services\GameData.lua",
-    "Database\BlockedContent.lua",
-    "Database\ContainerDB.lua",
-    "Engines\SafetyEngine.lua",
-    "Engines\RewardEngine.lua",
-    "Engines\QuestEngine.lua",
-    "Engines\GossipEngine.lua",
-    "Engines\ContainerEngine.lua",
-    "Interface\ConfigUI.lua",
-    "Interface\LFGQuickStart.lua"
-)
-
-# Copy core files
-foreach ($file in $coreFiles) {
+$missingFiles = @()
+foreach ($file in (@("JustQuest.toc", "LICENSE", "README.md") + $tocFiles)) {
     $src = Join-Path $PSScriptRoot $file
-    $dst = Join-Path $outputDir $file
-    $dstDir = Split-Path $dst -Parent
-    if (-not (Test-Path $dstDir)) { New-Item -ItemType Directory -Path $dstDir -Force | Out-Null }
-    Copy-Item $src $dst -Force
+    if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
+        $missingFiles += $file
+    }
+}
+if ($missingFiles.Count -gt 0) {
+    throw "Build FAILED - missing files: $($missingFiles -join ', ')"
+}
+if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot "Libs") -PathType Container)) {
+    throw "Build FAILED - missing Libs directory."
 }
 
-# Copy Libs subdirectories (XML files reference siblings)
-$libDirs = @(
-    "Libs\AceConfig-3.0",
-    "Libs\AceDB-3.0",
-    "Libs\AceDBOptions-3.0",
-    "Libs\AceTimer-3.0",
-    "Libs\LibStub"
-)
-foreach ($dir in $libDirs) {
-    $src = Join-Path $PSScriptRoot $dir
-    $dst = Join-Path $outputDir $dir
-    if (Test-Path $src) {
-        Copy-Item $src $dst -Recurse -Force
+try {
+    New-Item -ItemType Directory -Path $distDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $outputDir -Force | Out-Null
+    Write-Host "Building $addonName v$version..." -ForegroundColor Cyan
+
+    foreach ($file in $coreFiles) {
+        $src = Join-Path $PSScriptRoot $file
+        $dest = Join-Path $outputDir $file
+        $destDir = Split-Path $dest -Parent
+        if (-not (Test-Path -LiteralPath $destDir)) {
+            New-Item -ItemType Directory -Path $destDir -Force | Out-Null
+        }
+        Copy-Item -LiteralPath $src -Destination $dest -Force
+    }
+
+    # Copy Libs folder
+    $libsDest = Join-Path $outputDir "Libs"
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "Libs") -Destination $libsDest -Recurse -Force
+
+    # AceGUI-3.0-SharedMediaWidgets has a legitimate same-named subfolder - skip it.
+    Get-ChildItem -LiteralPath $libsDest -Directory | ForEach-Object {
+        $nested = Join-Path $_.FullName $_.Name
+        if ((Test-Path -LiteralPath $nested) -and $_.Name -ne "AceGUI-3.0-SharedMediaWidgets") {
+            Write-Host "  Removing duplicate: Libs/$($_.Name)/$($_.Name)" -ForegroundColor Yellow
+            Remove-Item -LiteralPath $nested -Recurse -Force
+        }
+    }
+
+    # Create ZIP with forward slashes for macOS/Linux compatibility.
+    Write-Host "Creating ZIP archive..." -ForegroundColor Cyan
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [System.IO.Compression.ZipFile]::Open($pendingZip, 'Create')
+    try {
+        Get-ChildItem -LiteralPath $outputDir -Recurse -File | ForEach-Object {
+            $relativePath = $_.FullName.Substring($tempDir.Length + 1).Replace('\', '/')
+            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $zip, $_.FullName, $relativePath, [System.IO.Compression.CompressionLevel]::Optimal
+            ) | Out-Null
+        }
+    } finally {
+        $zip.Dispose()
+    }
+
+    # Publish on the same filesystem only after the archive has closed successfully.
+    if (Test-Path -LiteralPath $zipFile) {
+        [System.IO.File]::Replace($pendingZip, $zipFile, [NullString]::Value)
+    } else {
+        [System.IO.File]::Move($pendingZip, $zipFile)
+    }
+} finally {
+    if (Test-Path -LiteralPath $pendingZip) {
+        Remove-Item -LiteralPath $pendingZip -Force
+    }
+    if (Test-Path -LiteralPath $tempDir) {
+        Remove-Item -LiteralPath $tempDir -Recurse -Force
     }
 }
 
-# Create zip
-Write-Host "Creating $zipFile..." -ForegroundColor Yellow
-Compress-Archive -Path $outputDir -DestinationPath $zipFile -Force
+Write-Host "`nBuild complete!" -ForegroundColor Green
+Write-Host "  ZIP: $zipFile" -ForegroundColor White
 
-# Clean up temp
-Remove-Item $tempDir -Recurse -Force
-
-$size = [math]::Round((Get-Item $zipFile).Length / 1KB, 1)
-Write-Host "Done! $zipFile ($size KB)" -ForegroundColor Green
+# Show package size
+$size = (Get-Item $zipFile).Length / 1KB
+Write-Host "  Size: $([math]::Round($size, 1)) KB" -ForegroundColor White

@@ -1,10 +1,10 @@
 -- Verifies the anima power scorer against the REAL curated data in
--- Database/AnimaPowerDB.lua — 324 hand-scored entries and ~90 ordered patterns, where a
+-- Database/AnimaPowerDB.lua - 324 hand-scored entries and ~90 ordered patterns, where a
 -- transcription slip or a reordered pattern group fails silently: you don't get an error,
 -- you get a worse pick, or a trap power taken.
 --
 -- The three invariants that actually matter:
---   1. BLOCKED returns nil, never 0. They are different answers — 0 means "unrecognised"
+--   1. BLOCKED returns nil, never 0. They are different answers - 0 means "unrecognised"
 --      (recoverable: reroll or hand back), nil means "known to be harmful" (never take).
 --   2. Penalties win pattern precedence. "cooldown reduced, but you take more damage" must
 --      resolve to blocked, not to the damage score its first clause earns.
@@ -137,7 +137,7 @@ check("blocked returns nil (normal)",  ScoreOption({ spellID = 319041 }, "normal
 check("blocked returns nil (farming)", ScoreOption({ spellID = 319041 }, "farming"), nil)
 check("blocked beats a curated score", ScoreOption({ spellID = 329960 }, "normal"),  nil)
 
--- An unrecognised power scores 0 — distinct from nil, and below every floor.
+-- An unrecognised power scores 0 - distinct from nil, and below every floor.
 check("unknown scores zero", ScoreOption({ spellID = 999999, header = "Mystery" }, "normal"), 0)
 
 -- === 2. Pattern precedence: penalties are scanned first ============================
@@ -153,7 +153,7 @@ local speedy = { description = "Your movement speed is increased" }
 check("positive pattern scores", ScoreOption(speedy, "normal"), db.BANDS.NORMAL.MOVEMENT_GOOD)
 
 -- THE ORDERING INVARIANT: a stated penalty outranks a curated score. This is what contains a
--- mis-keyed curated entry — 329580 is scored 95, the highest band there is, and it must still
+-- mis-keyed curated entry - 329580 is scored 95, the highest band there is, and it must still
 -- be refused when the description on screen says the power is harmful. If this ever regresses,
 -- a wrong table entry silently becomes a taken trap.
 local poisoned = { spellID = 329580, description = "Your movement speed is reduced by 10%" }
@@ -163,7 +163,7 @@ check("...and not in farming either",                      ScoreOption(poisoned,
 check("curated score intact without a penalty", ScoreOption({ spellID = 329580 }, "normal"), 95)
 
 -- === 3b. Regressions the pattern audit caught, verbatim ============================
--- Real text of Smuggled Wildseed (curated 90). The COOLDOWN is reduced, not the speed — an
+-- Real text of Smuggled Wildseed (curated 90). The COOLDOWN is reduced, not the speed - an
 -- unbounded "movement speed.*reduced" pattern matched across the clause and vetoed it.
 local wildseed = { spellID = 342789,
     description = "Soulshape increases your movement speed by an additional 50%, and its cooldown is reduced by 30 sec." }
@@ -187,12 +187,12 @@ check("'attribute' does not read as a drawback clause",
       ScoreOption({ description = "Redistribute 10% of your attributes. You lose nothing." }, "normal") ~= nil, true)
 
 -- === 3c. Rarity fallback ==========================================================
--- Uncurated, unmatched powers used to score 0 and be handed back — measurement said that was
+-- Uncurated, unmatched powers used to score 0 and be handed back - measurement said that was
 -- ~74% of all powers. Rarity is the server's own tier and must sit below every curated score.
 local blank = "Grants an unremarkable effect of no describable kind."
 -- MEASURED: rarity does NOT track power quality (correlation +0.18 clearing, -0.14 farming;
 -- Common powers average ~70 curated). So the ladder is deliberately flat and must NOT decide
--- on its own — every non-Epic tier sits within a few points of the floor, leaving the call to
+-- on its own - every non-Epic tier sits within a few points of the floor, leaving the call to
 -- type. Asserting the flatness directly, because the old numbers encoded the wrong assumption
 -- and nothing caught it.
 local floorN = db.BANDS.NORMAL.IGNORE_BELOW
@@ -212,7 +212,7 @@ check("blocked beats rarity",  ScoreOption({ spellID = 319041, rarity = 3 }, "no
 
 -- === 3c2. Curated in one mode only =================================================
 -- 59 entries exist in one score table and not the other. Dropping those to the rarity fallback
--- threw away real judgment for a guess — that guess is what scored a known-good buff 46 and
+-- threw away real judgment for a guess - that guess is what scored a known-good buff 46 and
 -- handed it back. They must be TAKEN, but must not outrank anything judged for the active mode.
 local phantasma = 295067  -- farming 88, no normal entry
 check("one-mode power is taken in the other mode",
@@ -230,7 +230,7 @@ check("blocked still beats the cross-mode fallback",
 
 -- === 3c3. The floor governs rerolling, not handing back ===========================
 -- A Torghast power window must be answered to carry on, so refusing to pick does not spare the
--- player a decision — it makes them click through options we already ranked. Handing back is
+-- player a decision - it makes them click through options we already ranked. Handing back is
 -- reserved for the case where every option is BLOCKED, which is a genuine "which harm do I
 -- accept" choice. Mirrors AcceptScoredPower.
 local function WouldTake(opts)  -- the floor deliberately plays no part here
@@ -292,7 +292,7 @@ check("waiver needs a curated score for the mode",
 
 -- === 3c6. SpellEffect-derived movement =============================================
 -- The one category SpellEffect classifies cleanly (100% pure across 268 description-labelled
--- powers). Generated, so locale-proof — unlike the four English movement patterns. It must rank
+-- powers). Generated, so locale-proof - unlike the four English movement patterns. It must rank
 -- an uncurated movement power well, but never outrank a curated judgment or rescue a trap.
 local moveID = next(db.MOVEMENT)
 check("MOVEMENT set is populated", moveID ~= nil, true)
@@ -326,7 +326,7 @@ check("rare utility handed back when clearing",
       ScoreOption(uncurated(UTILITY, 2), "normal") < db.BANDS.NORMAL.IGNORE_BELOW, true)
 check("defense is worth more when clearing than when farming",
       ScoreOption(uncurated(DEFENSE, 2), "normal") > ScoreOption(uncurated(DEFENSE, 2), "farming"), true)
--- Type is now the thing that decides. A Common OFFENSE power is taken while clearing — which
+-- Type is now the thing that decides. A Common OFFENSE power is taken while clearing - which
 -- is intended, and was measured: Common powers average ~70 curated, so refusing them on rarity
 -- alone (the old behaviour) was throwing away good powers.
 check("common offense is taken when clearing",
@@ -358,7 +358,7 @@ check("curated farming", ScoreOption({ spellID = 342789 }, "farming"), 92)
 check("modes differ on the same power",
       ScoreOption({ spellID = 342789 }, "normal") ~= ScoreOption({ spellID = 342789 }, "farming"), true)
 
--- Phantasma is worth far more when farming than when clearing — the clearest mode signal.
+-- Phantasma is worth far more when farming than when clearing - the clearest mode signal.
 local phant = db.BANDS.FARMING.PHANTASMA_EXCELLENT > db.BANDS.NORMAL.PHANTASMA_EXCELLENT
 check("farming values phantasma higher", phant, true)
 -- ...and survivability far less.

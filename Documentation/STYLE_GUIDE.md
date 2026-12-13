@@ -72,6 +72,11 @@ Use the SafetyEngine state model consistently:
 - Dot notation for known keys.
 - Bracket notation for dynamic keys only.
 - Keep table schemas consistent across modules.
+- Saved settings: never give a list an array default. AceDB merges a saved array into the
+  default one index by index and saves only the indices that differ, so a removed last entry
+  comes back at login and a removal from the middle duplicates the last entry. Store changes as keyed
+  sets with `{}` defaults instead (the gossip blacklist: `Constants.GOSSIP_BLACKLIST_DEFAULTS`
+  plus `gossip.blacklistAdded` / `blacklistRemoved`, joined by `Config.GetGossipBlacklist`).
 
 ## 10. Documentation and Comments
 

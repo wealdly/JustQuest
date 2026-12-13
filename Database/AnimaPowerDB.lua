@@ -1,8 +1,8 @@
--- AnimaPowerDB.lua — curated scoring data for Torghast-style anima power choices.
+-- AnimaPowerDB.lua - curated scoring data for Torghast-style anima power choices.
 --
 -- Ported from the archived JustTorghast addon (same author). This is JUDGMENT data: which
 -- powers are traps, and how much each is worth under two different goals. None of it is
--- derivable from game data today — there is no "is this power good" column anywhere — so
+-- derivable from game data today - there is no "is this power good" column anywhere - so
 -- it stays hand-curated and hand-edited.
 --
 -- The danger list is NOT derivable from game data, and that was tested rather than assumed:
@@ -12,7 +12,7 @@
 -- the half no rule catches, and for a structural reason: the harm is a property of the
 -- CONTENT, not the spell. "Prevents jumping" is neutral game data that is only dangerous on
 -- Torghast's terrain. None of that context exists in any data file. So unlike the container
--- list, this one can never be generated — it is play experience, and it is the real asset here.
+-- list, this one can never be generated - it is play experience, and it is the real asset here.
 --
 -- Because of that, the description patterns below are the PRIMARY defence and not a fallback:
 -- the description is the only place harm is stated, and it always arrives in the choice
@@ -22,7 +22,7 @@
 -- IDs were verified against published power lists and cross-checked against SpellName; 15 were
 -- pointing at unrelated spells and are marked "id corrected from". Entries labelled "-- was:"
 -- had a description in the name field and now carry the canonical spell name. Around 55
--- duplicate keys were also collapsed — Lua silently keeps the last of a repeated key, so those
+-- duplicate keys were also collapsed - Lua silently keeps the last of a repeated key, so those
 -- scores had been dead.
 --
 -- Scores are 0-100. Anything at or below IGNORE_BELOW is treated as "not worth taking" and
@@ -35,7 +35,7 @@ JustQuest.Database = JustQuest.Database or {}
 local AnimaPowerDB = {}
 
 -- ============================================================
--- Blocked powers — traps, not weak picks
+-- Blocked powers - traps, not weak picks
 -- ============================================================
 -- These do not merely score badly, they actively cost you the run: movement restrictions
 -- that strand you on terrain, health drains that spiral when low, self-damage on miss.
@@ -79,7 +79,7 @@ AnimaPowerDB.BLOCKED = {
     [320920] = { name = "Timebreaker's Paradox", reason = "Causes all affected players to die at the end" },
     [312897] = { name = "Volatile Augury", reason = "Pet explodes when it reaches critical health" },
 
-    -- Loses you the map, which in Torghast is how you get lost rather than how you get killed —
+    -- Loses you the map, which in Torghast is how you get lost rather than how you get killed - 
     -- but it ends the run just as surely. Found by scanning the full labelled roster; it was
     -- never in the hand list because it does not read as dangerous until you play it.
     [319056] = { name = "Elethium Veil", reason = "No longer able to view your map" },
@@ -87,7 +87,7 @@ AnimaPowerDB.BLOCKED = {
 
     -- SIBLING IDS of the traps above. The game may offer any id that carries a power, and the
     -- hand-written list only ever caught the one that happened to be seen. Every entry here was
-    -- found by matching names across the SpellLabel 630 roster — same failure as the scores,
+    -- found by matching names across the SpellLabel 630 roster - same failure as the scores,
     -- except that missing one of these costs the run rather than one weaker pick.
     [356851] = { name = "Elethium Diffuser", reason = "Prevents moving backward - can get stuck" },
     [322168] = { name = "Art of the Blood Passage", reason = "Deals 5% health damage every 3 seconds" },
@@ -551,7 +551,7 @@ AnimaPowerDB.BANDS = {
 }
 
 -- ============================================================
--- Description patterns — fallback for powers not in the curated tables
+-- Description patterns - fallback for powers not in the curated tables
 -- ============================================================
 -- Scanned in order, first match wins, matched against a lowercased "name description".
 -- PENALTIES RUN FIRST and that ordering is load-bearing: a power that reads "cooldown
@@ -561,15 +561,15 @@ AnimaPowerDB.BANDS = {
 -- Known ceiling, accepted for now: these are English patterns against localized text, so on
 -- a non-English client the fallback silently stops firing and unmatched powers hand back to
 -- the player (safe, just less useful). The SpellEffect-derived classifier planned for this
--- is locale-proof and replaces the whole table — see the header note.
+-- is locale-proof and replaces the whole table - see the header note.
 
 AnimaPowerDB.PATTERNS = {
     penalties = {
         -- Measured against all 1,725 resolved descriptions. A bare "no longer" was vetoing 15
         -- GOOD powers ("Death Pools no longer damage you", "Echoing Reprimand no longer costs
         -- energy", "Damage no longer breaks Frost Nova") because the phrase overwhelmingly marks
-        -- a drawback being REMOVED. The traps use one specific construction — "you are no longer
-        -- able to jump/step backwards" — so match that instead. The old wordings below it
+        -- a drawback being REMOVED. The traps use one specific construction - "you are no longer
+        -- able to jump/step backwards" - so match that instead. The old wordings below it
         -- ("unable to jump", "cannot jump", ...) never fired on a single real description; they
         -- were guesses at phrasing the game does not use, and the blunt "no longer" was silently
         -- covering for them.
@@ -669,7 +669,7 @@ AnimaPowerDB.PATTERNS = {
 -- Fallback scoring for powers no curated entry covers
 -- ============================================================
 -- Lives here rather than in the engine because it is tuning data, and because the logic check
--- loads this file directly — a copy in the engine and a copy in the check drifted apart once
+-- loads this file directly - a copy in the engine and a copy in the check drifted apart once
 -- already, and the check went on passing against the stale numbers.
 
 -- Blizzard's power-type icons (option.typeArtID, a texture FileDataID drawn as the card's
@@ -682,7 +682,7 @@ AnimaPowerDB.POWER_TYPE = {
 }
 
 -- MEASURED, not assumed: rarity does NOT track how good a power is. Correlating Blizzard's tier
--- against the curated scores gives +0.18 while clearing and -0.14 while farming — no relationship,
+-- against the curated scores gives +0.18 while clearing and -0.14 while farming - no relationship,
 -- and slightly inverted in the mode that cares most. Common powers average ~70 curated (Draught
 -- of Midday Calm is Common and scored 83). Rarity evidently describes how often a power turns up.
 --
@@ -696,7 +696,7 @@ AnimaPowerDB.RARITY_SCORE = {
     [3] = 62,  -- Epic
 }
 
--- What each type is worth, per mode — the signal that actually discriminates. Clearing has to
+-- What each type is worth, per mode - the signal that actually discriminates. Clearing has to
 -- kill things and survive them; farming has to move fast and collect. Same distinction the two
 -- curated tables encode, applied to powers no curated entry covers.
 AnimaPowerDB.TYPE_BONUS = {
@@ -734,7 +734,7 @@ AnimaPowerDB.PER_FLOOR = {
     [340691] = true,  -- Phantasma multiplier: compounds over the floors that remain
 }
 
--- How much a per-floor power loses per floor already climbed. Deliberately mild and capped —
+-- How much a per-floor power loses per floor already climbed. Deliberately mild and capped - 
 -- the direction is certain (fewer floors left is worth less) but the exact slope is not, and a
 -- wing's total floor count varies by JailersTowerType, which we do not track.
 -- ponytail: flat slope. Use the wing's real floor count if JailersTowerType is ever wired in.
@@ -762,13 +762,13 @@ AnimaPowerDB.DRAWBACK_ACCEPTED = {
 -- The one category SpellEffect classifies cleanly. Measured against 268 powers whose
 -- descriptions state their category unambiguously, these auras were 100% movement:
 --     Effect 6 (APPLY_AURA) with EffectAura 10, 31, 33, 56, 129, 171, 293
--- Damage and survivability are NOT separable this way — the highest-volume signature,
+-- Damage and survivability are NOT separable this way - the highest-volume signature,
 -- Effect 6 / Aura 4, covers 78 powers split 18/26/34 across all three categories. So this
 -- list stops at movement rather than pretending to be a general classifier.
 --
 -- Why it earns its place: movement is the top of the farming scale (the two 95s are both
 -- movement), and the English patterns that previously had to spot it were four fragile lines.
--- This is locale-proof and generated. Negative magnitudes are excluded — the same aura with a
+-- This is locale-proof and generated. Negative magnitudes are excluded - the same aura with a
 -- negative value is a SLOW, which is a trap, not a movement power.
 --
 -- Generated by tools/gen_movement_powers.py. Uncurated entries only: a curated score always wins.

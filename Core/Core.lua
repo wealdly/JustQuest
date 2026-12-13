@@ -1,4 +1,4 @@
--- Core.lua — Module registry, event bus, and dependency injection
+-- Core.lua - Module registry, event bus, and dependency injection
 
 local ADDON_NAME, JustQuest = ...
 _G.JustQuest = JustQuest
@@ -13,7 +13,7 @@ local modules = {}
 local moduleOrder = {}
 local initialized = false
 
--- Cached hot module refs — avoids GetModule() on every WoW event.
+-- Cached hot module refs - avoids GetModule() on every WoW event.
 local _coreConfig = nil
 local _coreServices = nil
 
@@ -115,14 +115,12 @@ local EVENT_DISPATCH = {
     PLAYER_CHOICE_CLOSE = {"QuestEngine", "OnPlayerChoiceClose"},
     
     GOSSIP_SHOW = "dispatch",
-    GOSSIP_CONFIRM = {"GossipEngine", "OnGossipConfirm"},
-    GOSSIP_CONFIRM_CANCEL = {"GossipEngine", "OnGossipConfirmCancel"},
     GOSSIP_CLOSED = {"GossipEngine", "OnGossipClosed"},
     GOSSIP_OPTIONS_REFRESHED = "dispatch",
     
     QUEST_TURNED_IN = {"Core", "OnQuestTurnedIn"},
     QUEST_ACCEPTED = {"Core", "OnQuestAccepted"},
-    QUEST_FINISHED = {"Core", "PumpQuestCheck"},
+    QUEST_FINISHED = {"Core", "OnQuestFinished"},
     
     -- Target/modifier events for instant state management
     MODIFIER_STATE_CHANGED = {"Core", "OnModifierStateChanged"},
@@ -153,23 +151,34 @@ local function PumpQuestCheck()
     end
 end
 
+local function OnQuestFinished()
+    local questEngine = JustQuest.Core.GetModule("QuestEngine")
+    if questEngine and questEngine.OnQuestFinished then questEngine.OnQuestFinished() end
+    PumpQuestCheck()
+end
+
 local function OnQuestAccepted(questID)
     local services = JustQuest.Core.GetModule("Services")
     local safety = JustQuest.Core.GetModule("SafetyEngine")
     
     local questEngine = JustQuest.Core.GetModule("QuestEngine")
+    -- Read before OnQuestAcceptedSuccess, which clears the match. Only the quest JustQuest
+    -- is accepting ends its step: a bonus objective or world quest picked up mid-conversation
+    -- forced IDLE under a running step and reset the gossip chain's loop guard.
+    local ours = questEngine and questEngine.IsAcceptingQuest and questEngine.IsAcceptingQuest(questID)
     if questEngine and questEngine.OnQuestAcceptedSuccess then
         questEngine.OnQuestAcceptedSuccess(questID)
     end
     
-    if safety then
-        safety.SetState("IDLE", "quest_accepted")
-    end
-    
-    -- Reset gossip chain depth so the next gossip pass starts fresh
-    local gossipEngine = JustQuest.Core.GetModule("GossipEngine")
-    if gossipEngine and gossipEngine.ResetChainState then
-        gossipEngine.ResetChainState()
+    if ours then
+        if safety then
+            safety.SetState("IDLE", "quest_accepted")
+        end
+        -- Reset gossip chain depth so the next gossip pass starts fresh
+        local gossipEngine = JustQuest.Core.GetModule("GossipEngine")
+        if gossipEngine and gossipEngine.ResetChainState then
+            gossipEngine.ResetChainState()
+        end
     end
 
     -- Chain summary: a quest was accepted (no-op unless the option is on).
@@ -180,14 +189,14 @@ local function OnQuestAccepted(questID)
     -- Close the quest frame only if it is showing THIS quest, and only when automating.
     -- QUEST_ACCEPTED also fires for quests picked up elsewhere (area/bonus objectives,
     -- world quests on entering their zone); closing on any of those shut whatever quest
-    -- window happened to be open — including one the player was reading.
+    -- window happened to be open - including one the player was reading.
     if QuestFrame and QuestFrame:IsShown() and GetQuestID and GetQuestID() == questID
        and services and services.ShouldAutomate() then
         services.SafeCall(CloseQuest)
     end
 
     JustQuest._lastProcessingTime = GetTime()
-    -- The next quest may still be on its way — but only from a conversation. QUEST_ACCEPTED
+    -- The next quest may still be on its way - but only from a conversation. QUEST_ACCEPTED
     -- also fires for area/bonus/world quests picked up just by walking in; stamping those
     -- made the next NPC you talked to hold its gossip (and its empty page) for the
     -- follow-up window, waiting on a quest that was never coming from them.
@@ -359,7 +368,9 @@ local function OnModifierStateChanged(_, down)
             services.CancelAutomationTimers()
         end
         
-        if safety and safety.IsBusy and safety.IsBusy() then
+        -- The currency prompt is already the player's own decision, not automation; ending its
+        -- wait here (a Shift to link an item, say) made the popup's Turn In silently do nothing.
+        if safety and safety.IsBusy and safety.IsBusy() and not safety.IsWaitingOnPlayer() then
             if services and services.Debug then
                 services.Debug("Core", "Modifier key pressed - cancelling automation immediately")
             end
@@ -407,6 +418,7 @@ end
 -- Core method dispatch table
 local CORE_METHODS = {
     PumpQuestCheck = PumpQuestCheck,
+    OnQuestFinished = OnQuestFinished,
     OnQuestAccepted = OnQuestAccepted,
     OnQuestTurnedIn = OnQuestTurnedIn,
     OnCinematicStart = OnCinematicStart,
@@ -436,7 +448,7 @@ local function ShouldProcessEvent(event)
         return true
     end
 
-    -- Use cached refs — avoids GetModule on every event
+    -- Use cached refs - avoids GetModule on every event
     local config = _coreConfig
     if not config or not config.Get(nil, "enabled") then return false end
 
@@ -461,7 +473,7 @@ local function ShouldProcessEvent(event)
 
     -- The server (re-)opening a dialog is never dropped here for a TRANSIENT reason (a popup
     -- up, a vendor frame still closing, the frame not flagged shown yet). These only schedule
-    -- a content pass, and that pass re-checks every gate on each tick until its deadline — so
+    -- a content pass, and that pass re-checks every gate on each tick until its deadline - so
     -- a blocker that clears a moment later no longer costs the next quest in a chain. Dropping
     -- the re-show that follows a turn-in was a silent "needs a second click".
     if DIALOG_OPEN_EVENTS[event] then return true end
@@ -555,7 +567,7 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
     local moduleName, methodName = dispatchInfo[1], dispatchInfo[2]
 
     -- Quest windows are answered on the event itself, so without this they acted the instant
-    -- they opened while gossip waited a tick — the uneven rhythm. Hold to the step pace,
+    -- they opened while gossip waited a tick - the uneven rhythm. Hold to the step pace,
     -- then act only if that same panel is still up (the player may have closed or changed it).
     local panelName = PACED_EVENTS[event]
     local services = _coreServices
@@ -624,6 +636,23 @@ function JustQuest.Core.SetupEvents()
     end
 end
 
+-- For sibling addons (JustGear, JustShare), read as rawget(_G, "JustQuest").API: they hold
+-- their own actions while JustQuest is in the middle of an NPC or quest window.
+--   version                1; only ever extended
+--   IsBusy()               true while JustQuest is handling an NPC/quest interaction
+--   IsAutomationEnabled()  true while the master switch and quest/NPC automation are on
+JustQuest.API = {
+    version = 1,
+    IsBusy = function()
+        local safety = JustQuest.Core.GetModule("SafetyEngine")
+        return (safety and safety.IsBusy and safety.IsBusy()) and true or false
+    end,
+    IsAutomationEnabled = function()
+        local services = JustQuest.Core.GetModule("Services")
+        return (services and services.IsAutomationEnabled and services.IsAutomationEnabled()) and true or false
+    end,
+}
+
 -- Pre-Services debug fallback
 function JustQuest.Core.Debug(module, msg)
     local services = JustQuest.Core.GetModule("Services")
@@ -634,7 +663,7 @@ function JustQuest.Core.Debug(module, msg)
     
     -- Fallback before Services loads
     local config = JustQuest.Core.GetModule("Config")
-    local debugEnabled = false
+    local debugEnabled
     
     if config then
         debugEnabled = config.Get(nil, "debugMode")

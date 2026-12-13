@@ -9,6 +9,7 @@ ignore:
     - .github
     - .gitignore
     - .luarc.json
+    - .luacheckrc
     - .pkgmeta
     - README.md
     - CHANGELOG.md
@@ -23,3 +24,12 @@ ignore:
     - build.ps1
     - release.ps1
     - "*.code-workspace"
+
+# Library provenance. We VENDOR (commit) every library rather than fetch at build time,
+# so a git clone is self-contained and a release is reproducible. These are the canonical
+# sources each embedded copy was pulled from. To refresh: pull each source, replace the
+# Libs/<name> tree wholesale (never patch single files), keep only .lua/.xml, then run
+# tools/check.ps1 and the tests before committing.
+#
+#   Ace3 (AceConfig, AceDB, AceDBOptions, AceGUI, AceTimer) + its embedded LibStub and CallbackHandler-1.0:
+#       https://github.com/WoWUIDev/Ace3            (also repos.wowace.com/wow/ace3/trunk)

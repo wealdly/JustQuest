@@ -90,6 +90,7 @@ local function Context()
         return chunk("JustQuest", ns)
     end
     Load("Core\\Constants.lua")
+    c.ns = ns
     c.config = ns.Constants.DEFAULTS.profile
     c.modules.Config = {
         Get = function(group, key)
@@ -373,12 +374,88 @@ Test("legacy unknown quest ID is left for the player", function()
     c.quest.ProcessLegacyQuestGreeting()
     Equal(#c.calls.select, 0)
 end)
+-- A repeatable hand-in is listed as available, opens its progress page when selected, and
+-- that spends the conversation. Both windows (gossip list, quest greeting) share the order.
+local function HandIn(id) return { questID = id, title = "Hand-in " .. id, repeatable = true } end
+local function Talk(c, legacy)
+    c.safety.EndProcessing("test")
+    if legacy then c.quest.ProcessLegacyQuestGreeting() else c.quest.OnGossipShow() end
+    return c.calls.select[#c.calls.select]
+end
+local function LeaveOnProgressPage(c, questID, completable)
+    c.id, c.completable = questID, completable
+    c.quest.OnQuestProgress()
+    c.now = c.now + 30
+end
+for _, legacy in ipairs({ false, true }) do
+    local window = legacy and "quest greeting" or "gossip list"
+    local function Npc(available)
+        local c = Context()
+        c.env.C_GossipInfo.SelectAvailableQuest = function(id) table.insert(c.calls.select, id) end
+        c.available = available
+        return c
+    end
+    Test(window .. ": a one-time quest is taken before a repeatable hand-in listed first", function()
+        local c = Npc({ HandIn(1), Offer(2) })
+        Equal(Talk(c, legacy), 2)
+    end)
+    Test(window .. ": a hand-in left incomplete yields to the next one", function()
+        local c = Npc({ HandIn(1), HandIn(2) })
+        Equal(Talk(c, legacy), 1)
+        LeaveOnProgressPage(c, 1, false)
+        Equal(Talk(c, legacy), 2)
+        Equal(c.calls.complete, 0)
+    end)
+    Test(window .. ": a hand-in halted for manual review yields to the next one", function()
+        local c = Npc({ HandIn(1), HandIn(2) })
+        RequiredItem(c, 7, 0)
+        Equal(Talk(c, legacy), 1)
+        LeaveOnProgressPage(c, 1, true)
+        Equal(Talk(c, legacy), 2)
+        Equal(c.calls.complete, 0)
+    end)
+    Test(window .. ": a left hand-in is still opened when nothing else is offered", function()
+        local c = Npc({ HandIn(1) })
+        Talk(c, legacy)
+        LeaveOnProgressPage(c, 1, false)
+        Equal(Talk(c, legacy), 1)
+    end)
+    Test(window .. ": a hand-in that completes keeps its place for the next round", function()
+        local c = Npc({ HandIn(1), HandIn(2) })
+        Talk(c, legacy)
+        LeaveOnProgressPage(c, 1, false)
+        Equal(Talk(c, legacy), 2)
+        LeaveOnProgressPage(c, 2, true)
+        Equal(c.calls.complete, 1)
+        c.quest.OnQuestTurnedInSuccess(2)
+        Equal(Talk(c, legacy), 2)
+    end)
+    Test(window .. ": a left hand-in is tried again once the memory expires", function()
+        local c = Npc({ HandIn(1), HandIn(2) })
+        Talk(c, legacy)
+        LeaveOnProgressPage(c, 1, false)
+        c.now = c.now + 300
+        Equal(Talk(c, legacy), 1)
+    end)
+end
 Test("quest detail with missing ID is left for the player", function()
     local c = Context()
     c.id = 0
     c.quest.OnQuestDetail()
     Equal(c.calls.accept, 0)
     Equal(c.safety.IsBusy(), false)
+end)
+Test("the quest being accepted is tracked until QUEST_ACCEPTED confirms it", function()
+    local c = Context()
+    c.id = 321
+    c.quest.OnQuestDetail()
+    Equal(c.calls.accept, 1)
+    Equal(c.quest.IsAcceptingQuest(321), true)
+    Equal(c.quest.IsAcceptingQuest(999), false)
+    c.quest.OnQuestAcceptedSuccess(999)
+    Equal(c.quest.IsAcceptingQuest(321), true)
+    c.quest.OnQuestAcceptedSuccess(321)
+    Equal(c.quest.IsAcceptingQuest(321), false)
 end)
 Test("shared quest confirmation with missing ID is left for the player", function()
     local c = Context()
@@ -466,6 +543,26 @@ Test("changed fingerprint does not bypass repeat protection", function()
     c.now = c.now + 0.2
     Equal(c.gossip.OnGossipShow(), false)
     Equal(#c.calls.select, 1)
+end)
+Test("slow re-show with no close keeps the loop guards", function()
+    local c = Context()
+    c.options = { { gossipOptionID = 20, name = "Vendor", status = 0, selectOptionWhenOnlyOption = true } }
+    Equal(c.gossip.OnGossipShow(), true)
+    local depth = c.gossip.GetStateInfo().chainDepth
+    c.now = c.now + 3
+    Equal(c.gossip.OnGossipShow(), false)
+    Equal(#c.calls.select, 1)
+    Equal(c.gossip.GetStateInfo().chainDepth, depth)
+end)
+Test("re-talking after a close clears the loop guards", function()
+    local c = Context()
+    c.options = { { gossipOptionID = 20, name = "Vendor", status = 0, selectOptionWhenOnlyOption = true } }
+    Equal(c.gossip.OnGossipShow(), true)
+    c.now = c.now + 0.2
+    c.gossip.OnGossipClosed(true)
+    c.now = c.now + 3
+    Equal(c.gossip.OnGossipShow(), true)
+    Equal(#c.calls.select, 2)
 end)
 Test("gossip blacklist still wins over whitelist and service classification", function()
     local c = Context()
@@ -732,6 +829,103 @@ Test("follow-up proximity scan matches the quest-line refresh cadence", function
     Equal(lineScans, 1, "must not rescan quest lines on the old 0.5s cadence")
     c:Advance(0.5)
     Equal(lineScans, 2)
+end)
+
+Test("a quest the NPC offers but settings skip is named in the gossip footer", function()
+    local c = Context()
+    c.config.gossip.aggressive = false
+    local notes = {}
+    c.modules.GossipFooter = { SetNote = function(note) notes[#notes + 1] = note end }
+    c.available = { { questID = 77, title = "The Lost Ring" } }
+    c.blocked[77] = true
+    c.options = {
+        { gossipOptionID = 10, name = "Read this", status = 0 },
+        { gossipOptionID = 11, name = "Or this", status = 0 },
+    }
+    c.quest.OnGossipShow(nil, nil, {})
+    Equal(c.calls.accept, 0)
+    Equal(notes[#notes], "Skipped: The Lost Ring - on your Blocked Quests list")
+    -- A quest that simply isn't done yet needs no explaining.
+    c = Context()
+    c.config.gossip.aggressive = false
+    notes = {}
+    c.modules.GossipFooter = { SetNote = function(note) notes[#notes + 1] = note end }
+    c.active = { { questID = 78, title = "Not Yet", isComplete = false } }
+    c.options = {
+        { gossipOptionID = 10, name = "Read this", status = 0 },
+        { gossipOptionID = 11, name = "Or this", status = 0 },
+    }
+    c.quest.OnGossipShow(nil, nil, {})
+    assert(not (notes[#notes] or ""):find("Not Yet"), "an incomplete quest is not called out")
+end)
+
+-- Porting out of a delve only works once it is complete (Blizzard's LFGUtil.lua), so in an
+-- unfinished one DelveTeleportOut did nothing and Quick Exit still reported success.
+local function InDelve(c, complete)
+    c.left = {}
+    c.env.IsInInstance = function() return true, "scenario" end
+    c.env.IsInRaid = function() return false end
+    c.env.GetInstanceInfo = function() return "Delve", "scenario", 208, "Delves" end
+    c.env.C_PartyInfo = {
+        IsPartyWalkIn = function() return true end,
+        IsDelveComplete = function() return complete end,
+        DelveTeleportOut = function() table.insert(c.left, "teleport") end,
+        LeaveParty = function() table.insert(c.left, "party") end,
+    }
+end
+Test("leaving an unfinished delve says how instead of teleporting", function()
+    local c = Context()
+    InDelve(c, false)
+    Equal(c.services.IsUnfinishedDelve(), true)
+    local ok, msg = c.services.LeaveInstance()
+    Equal(ok, false)
+    Equal(msg, "Finish the delve or use your hearthstone to leave.")
+    Equal(#c.left, 0)
+end)
+Test("leaving a finished delve still teleports out", function()
+    local c = Context()
+    InDelve(c, true)
+    Equal(c.services.IsUnfinishedDelve(), false)
+    Equal(c.services.LeaveInstance(), true)
+    Equal(c.left[1], "teleport")
+end)
+Test("unfinished-delve check is off on WoW Forever and when the API fails", function()
+    local c = Context()
+    InDelve(c, false)
+    c.ns.Constants.IS_FOREVER = true
+    Equal(c.services.IsUnfinishedDelve(), false)
+    c.ns.Constants.IS_FOREVER = false
+    c.env.C_PartyInfo.IsDelveComplete = function() error("boom") end
+    Equal(c.services.IsUnfinishedDelve(), false)
+    c.env.C_PartyInfo.IsDelveComplete = nil
+    Equal(c.services.IsUnfinishedDelve(), false)
+end)
+
+-- The quest-step timeout is the TIMING constant, read as is (not scaled, not halved in fast
+-- mode); the generated advanced.* timing keys were misspelled and nothing read them.
+Test("quest-step timeout comes from Constants.TIMING, unscaled", function()
+    for _, fast in ipairs({ false, true }) do
+        local c = Context()
+        c.config.fastMode = fast
+        Equal(c.ns.Constants.TIMING.QUEST_PROCESSING_TIMEOUT, 3.0)
+        c.ns.Constants.TIMING.QUEST_PROCESSING_TIMEOUT = 7
+        c.options = { { gossipOptionID = 20, name = "Vendor", status = 0, selectOptionWhenOnlyOption = true } }
+        c.quest.OnGossipShow(nil, nil, {})
+        local found = false
+        for _, timer in ipairs(c.timers) do
+            if timer.due == c.now + 7 then found = true end
+        end
+        assert(found, "no timeout scheduled at the TIMING value")
+    end
+end)
+Test("advanced defaults hold only the keys something reads", function()
+    local c = Context()
+    local keys = {}
+    for key in pairs(c.ns.Constants.DEFAULTS.profile.advanced) do keys[#keys + 1] = key end
+    table.sort(keys)
+    Equal(table.concat(keys, ","), "chainDepth,timingMultiplier")
+    Equal(c.ns.Constants.DEFAULTS.profile.advanced.timingMultiplier, 1.0)
+    Equal(c.ns.Constants.DEFAULTS.profile.advanced.chainDepth, c.ns.Constants.LIMITS.CHAIN_DEPTH)
 end)
 
 print(string.format("%d quest/gossip regression tests passed", count))

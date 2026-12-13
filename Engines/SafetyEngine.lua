@@ -1,4 +1,4 @@
--- SafetyEngine.lua — State machine, loop prevention, gossip option validation
+-- SafetyEngine.lua - State machine, loop prevention, gossip option validation
 
 local ADDON_NAME, JustQuest = ...
 
@@ -18,8 +18,8 @@ local stateReason = nil
 local stateStartTime = GetTime()
 
 -- Option IDs already auto-selected for the CURRENT npc interaction (loop prevention).
--- Auto-selecting the exact same option twice is never legitimate automation — it means
--- the menu is looping — so each option is auto-selectable at most once per interaction,
+-- Auto-selecting the exact same option twice is never legitimate automation - it means
+-- the menu is looping - so each option is auto-selectable at most once per interaction,
 -- no matter how slowly it re-shows. Not keyed by GUID: under addon taint UnitGUID
 -- returns a "secret value" unusable as a table key. Only one gossip NPC is active at a
 -- time, so a single set suffices; it is cleared on NPC change / gossip close.
@@ -57,7 +57,7 @@ function SafetyEngine.SetState(newState, reason)
         -- Arm the cursor indicator on the way into BUSY. Nothing disarms it here: a chain
         -- blips through IDLE between steps far faster than the arming delay, so cancelling
         -- on every IDLE reset the clock before it could ever fire and the indicator never
-        -- appeared at all. It retires itself instead — the armed callback re-checks
+        -- appeared at all. It retires itself instead - the armed callback re-checks
         -- IsBusy before showing, and its OnUpdate hides it the frame automation stops.
         if newState == "BUSY" then
             local indicator = JustQuest.Core.GetModule("AutomationIndicator")
@@ -83,6 +83,11 @@ end
 
 function SafetyEngine.GetReason()
     return stateReason
+end
+
+-- An open-ended wait on the player (the currency-spend prompt): no watchdog may time it out.
+function SafetyEngine.IsWaitingOnPlayer()
+    return stateReason == "waiting_currency_prompt"
 end
 
 function SafetyEngine.GetStateTime()
@@ -113,7 +118,9 @@ function SafetyEngine.RebuildLists()
     if not config then return end
 
     local wl = config.Get("gossip", "whitelist") or {}
-    local bl = config.Get("gossip", "blacklist") or {}
+    -- Built-in keywords if Config can't say: the blacklist is a safety stop.
+    local bl = config.GetGossipBlacklist and config.GetGossipBlacklist()
+        or JustQuest.Constants.GOSSIP_BLACKLIST_DEFAULTS or {}
 
     for i = 1, #wl do
         local normalized = services and services.NormalizeListEntry(wl[i]) or wl[i]
@@ -157,15 +164,15 @@ function SafetyEngine.Initialize()
             -- The currency-spend prompt is a deliberate, open-ended wait on the
             -- player; its popup is the interaction surface, so leave the frame
             -- hidden behind it and never time it out.
-            if stateReason == "waiting_currency_prompt" then return end
+            if SafetyEngine.IsWaitingOnPlayer() then return end
 
             local timeSinceActivity = GetTime() - (JustQuest._lastProcessingTime or 0)
             local frameOpen = services.IsInteractionFrameOpen()
 
             -- Fast-mode visibility guarantee: fast mode hides the quest/gossip frame
             -- (alpha 0) while automating. If a frame is still open after automation
-            -- has gone quiet for ~0.75s — stalled while BUSY, or settled into IDLE
-            -- with the frame left for the player (manual pick, leftover gossip) — it
+            -- has gone quiet for ~0.75s - stalled while BUSY, or settled into IDLE
+            -- with the frame left for the player (manual pick, leftover gossip) - it
             -- must be revealed; otherwise it stays invisible and un-clickable (the
             -- "walk away to force-close it" trap). A live drain refreshes activity
             -- faster than this, so it stays hidden through continuing steps.
@@ -340,7 +347,7 @@ function SafetyEngine.ShouldAcceptQuest(questID, frequency)
     end
 
     -- Only block if frequency indicates an actual repeatable (daily/weekly).
-    -- C_GossipInfo sets frequency on ALL quests — normal quests get
+    -- C_GossipInfo sets frequency on ALL quests - normal quests get
     -- Enum.QuestFrequency.Default (non-nil), so a bare truthy check blocks everything.
     if frequency and not config.Get("quest", "acceptRepeatable") then
         local defaultFreq = Enum and Enum.QuestFrequency and Enum.QuestFrequency.Default
@@ -355,7 +362,7 @@ end
 -- Gate for TURNING IN / auto-completing an already-accepted quest (auto-quest
 -- "click here to complete" popups and QUEST_AUTOCOMPLETE). Unlike ShouldAcceptQuest,
 -- this must NOT apply accept-type policy (PvP/escort/repeatable prefs decide what to
--- ACCEPT, not what to hand in) — a quest already in the log should complete unless the
+-- ACCEPT, not what to hand in) - a quest already in the log should complete unless the
 -- player explicitly blocklisted it. Gating turn-in on accept policy is why some push
 -- quests sat stuck at "click here to complete".
 function SafetyEngine.ShouldCompleteQuest(questID)
@@ -403,7 +410,7 @@ function SafetyEngine.BeginProcessing(reason)
     return true
 end
 
--- Reasons that mean "automation acted and CONTINUES to the next step" — in fast
+-- Reasons that mean "automation acted and CONTINUES to the next step" - in fast
 -- mode the frame stays hidden through these so it doesn't flicker visible between
 -- a turn-in and the next quest. Every other end reason (manual halt, nothing
 -- auto-selectable, recovery, currency cancel) reveals the frame: the player needs
@@ -428,7 +435,7 @@ function SafetyEngine.EndProcessing(reason, shouldRepump)
     SafetyEngine.SetState("IDLE", reason or "processing_complete")
 
     -- Container scans wait for combat to end (opening one is a bag action); the content
-    -- re-check does not — quest and gossip steps work in combat, and gating it here meant a
+    -- re-check does not - quest and gossip steps work in combat, and gating it here meant a
     -- turn-in mid-fight never looked for the follow-up quest.
     if not InCombatLockdown() then
         local containerEngine = JustQuest.Core.GetModule("ContainerEngine")

@@ -1,30 +1,30 @@
--- DelveEngine.lua — instance-content automation: take a delve power, pick a delve tier,
+-- DelveEngine.lua - instance-content automation: take a delve power, pick a delve tier,
 -- and score Torghast-style anima power choices.
 --
 -- Everything here is OFF by default, and every path is gated on the specific content it
--- serves — being in a delve, standing at the delve picker, or the server dressing a choice
+-- serves - being in a delve, standing at the delve picker, or the server dressing a choice
 -- in a power-choice texture kit. That gate is the whole point: player choices are
--- deliberately NOT automated anywhere else in JustQuest — a world quest reward or a
+-- deliberately NOT automated anywhere else in JustQuest - a world quest reward or a
 -- covenant pick is a real decision and stays yours.
 --
 -- Two exceptions you can opt into, for two different reasons:
---   * a DELVE POWER isn't a decision at all — one power is offered, it's always worth
+--   * a DELVE POWER isn't a decision at all - one power is offered, it's always worth
 --     taking, and the window is just asking for a click you were always going to make.
 --   * an ANIMA POWER is a real decision, but a repetitive one with a knowable answer, so
 --     it's answered from curated data (Database/AnimaPowerDB.lua) rather than guessed at.
 --     When the data has nothing good to say, the choice goes back to you rather than
 --     defaulting to whatever sorted first.
 --   * a QUEST CHOICE (on by default, a quest setting): a story window whose only option has
---     one button that grants a quest (`rewardQuestID`) — answering it IS accepting that quest,
+--     one button that grants a quest (`rewardQuestID`) - answering it IS accepting that quest,
 --     so it goes through the normal accept filter. Several buttons that each grant a quest
 --     ("which path?") is a real decision and stays yours.
 --
 -- Runs on its own frame, independent of the quest-automation dispatcher, so delve handling
 -- can't be cancelled by a modifier-key takeover of quest automation (it still honours the
--- modifier itself — see ShouldAutomate).
+-- modifier itself - see ShouldAutomate).
 --
 -- Safety, in keeping with the rest of the addon:
---   * a power whose button carries a confirmation is never auto-taken — same reason we never
+--   * a power whose button carries a confirmation is never auto-taken - same reason we never
 --     auto-accept GOSSIP_CONFIRM: the server is asking, so the player should answer
 --   * on the delve path, more than one option on offer means it isn't the usual power hand-out,
 --     so it's handed back rather than guessed at
@@ -32,7 +32,7 @@
 --     only thing that ever selects a tier is this file, with the player's say-so
 --
 -- Note on `requiresSelection`: it only means the window has no close button (Blizzard uses it
--- for exactly that), NOT "this is a weighty decision". Nothing branches on it — a modal window
+-- for exactly that), NOT "this is a weighty decision". Nothing branches on it - a modal window
 -- is the one you most want answered for you. It is printed by the probe, and nowhere else.
 
 local ADDON_NAME, JustQuest = ...
@@ -54,7 +54,7 @@ local lastRerollTime = 0
 local infoPolls = 0
 local MAX_INFO_POLLS = 6
 -- Current Torghast floor, from JAILERS_TOWER_LEVEL_UPDATE (payload: level, JailersTowerType).
--- Used to discount powers that pay out per floor — see AnimaPowerDB.PER_FLOOR. 1 when unknown,
+-- Used to discount powers that pay out per floor - see AnimaPowerDB.PER_FLOOR. 1 when unknown,
 -- which makes every such power score exactly as it did before the floor was tracked.
 local torghastFloor, torghastWing = 1, nil
 
@@ -63,8 +63,8 @@ local function Debug(msg)
     if services and services.Debug then services.Debug("Delve", msg) end
 end
 
--- Automation runs quiet. What used to narrate itself in chat — every power taken, every reroll,
--- every tier picked — goes to the debug channel instead, so the detail is still there when you
+-- Automation runs quiet. What used to narrate itself in chat - every power taken, every reroll,
+-- every tier picked - goes to the debug channel instead, so the detail is still there when you
 -- turn debug on without a running commentary during play. Answers to a slash command still
 -- print normally: you asked for those.
 local function Notify(msg)
@@ -96,19 +96,27 @@ end
 -- Am I in a delve?
 -- ============================================================
 
--- Three sources, cheapest first — none is reliable alone across load and transition, so
+-- Three sources, cheapest first - none is reliable alone across load and transition, so
 -- each falls through to the next. Cached for a second: this is asked on every choice event.
 local function IsInDelve()
     local now = GetTime()
     if (now - delveCacheTime) < 1 then return delveCache end
     delveCacheTime = now
 
+    -- HasActiveDelve means the party has a run going, not that we are in it: Blizzard's picker
+    -- relies on it staying true after the player has stepped back out. So the delve has to be
+    -- the instance we are standing in, or a choice at the entrance would be auto-taken.
+    if not IsInInstance() then
+        delveCache = false
+        return false
+    end
+
     if C_DelvesUI and C_DelvesUI.HasActiveDelve then
         local ok, _, _, _, mapID = pcall(UnitPosition, "player")
         if ok and mapID then
             -- Only a POSITIVE answer commits. UnitPosition's instanceID is not
             -- necessarily the uiMapID this API wants, so a mismatch returns a clean
-            -- false rather than an error — letting the cheapest source veto the two
+            -- false rather than an error - letting the cheapest source veto the two
             -- more reliable ones below and silently disable the feature in a delve.
             local ok2, active = pcall(C_DelvesUI.HasActiveDelve, mapID)
             if ok2 and active then
@@ -128,14 +136,14 @@ local function IsInDelve()
 
     -- Last resort, reached only if BOTH delve APIs above are missing entirely.
     --
-    -- It used to read "a scenario we can ask delve questions about" — but `IsDelveComplete ~= nil`
+    -- It used to read "a scenario we can ask delve questions about" - but `IsDelveComplete ~= nil`
     -- tests whether the API EXISTS, which is true in Torghast, a Horrific Vision and every other
     -- scenario in the game. That made this branch mean "any scenario is a delve". Harmless in
     -- practice (the scored-kit branch claims Torghast powers before the delve path runs) but
     -- wrong, and the kind of thing that gets inherited as a real check.
     --
     -- A walk-in party is an actual state, and it is the signal Services.LeaveInstance already
-    -- uses to recognise a delve — true solo as well as grouped.
+    -- uses to recognise a delve - true solo as well as grouped.
     local inInstance, instanceType = IsInInstance()
     if not (inInstance and instanceType == "scenario" and C_PartyInfo and C_PartyInfo.IsPartyWalkIn) then
         delveCache = false
@@ -152,7 +160,7 @@ DelveEngine.IsInDelve = IsInDelve
 -- Power auto-accept (PlayerChoice)
 -- ============================================================
 
--- Hidden by alpha, not :Hide() — the frame stays live so the server-side choice still
+-- Hidden by alpha, not :Hide() - the frame stays live so the server-side choice still
 -- works. Services.RestoreAutomationFrames un-hides it on periodic recovery, so a failure
 -- partway through can't strand you with an invisible dialog you can't answer.
 local function HidePowerFrame(ns)
@@ -178,7 +186,7 @@ end
 -- ============================================================
 
 -- PlayerChoiceInfo.uiTextureKit is the server's own label for the UI it dressed this choice
--- in, and it is never nil — so it identifies the content exactly, with no locale-dependent
+-- in, and it is never nil - so it identifies the content exactly, with no locale-dependent
 -- zone-name match and no instance-type guess (every scenario reports "scenario", which is
 -- why that signal can't tell Torghast from an Island Expedition).
 --
@@ -188,7 +196,7 @@ end
 -- score every option 0 and "pick the best" would mean picking blind, which is worse than
 -- handing the choice back.
 -- ponytail: one kit. Add genericplayerchoice / cypherchoice here once their powers are in
--- AnimaPowerDB — the scoring path itself needs no change.
+-- AnimaPowerDB - the scoring path itself needs no change.
 local SCORED_KITS = {
     jailerstower = true,  -- Torghast anima power
 }
@@ -199,7 +207,7 @@ local function IsScoredChoice(info)
 end
 
 -- A story choice that only hands out a quest: one option, one live button, no confirmation,
--- nothing cast, and the button's rewardQuestID set — the server's own record of "picking this
+-- nothing cast, and the button's rewardQuestID set - the server's own record of "picking this
 -- gives you quest N" (PlayerChoiceResponse.RewardQuestID). Returns button, option or nil.
 local function QuestChoice(info)
     local options = info and info.options
@@ -211,7 +219,8 @@ local function QuestChoice(info)
     local button = buttons[1]
     if not button.id or button.disabled then return nil end
     -- The server wanting a second yes is the server asking. That's the player's to give.
-    if button.confirmation and button.confirmation ~= "" then return nil end
+    -- Any value, even "", is a confirmation: Blizzard's button tests it for truth alone.
+    if button.confirmation then return nil end
     if type(button.rewardQuestID) ~= "number" or button.rewardQuestID <= 0 then return nil end
     return button, option
 end
@@ -253,7 +262,7 @@ end
 -- Detecting that construction beats keyword matching, measured against real power descriptions:
 -- identical recall to the whole 27-pattern penalty block (12 of 21 known traps) with a fifth of
 -- the false positives (1 vs 5 across 153 curated-good powers). The keyword patterns those five
--- came from were unbounded — "movement speed.*reduced" matched "movement speed ... cooldown is
+-- came from were unbounded - "movement speed.*reduced" matched "movement speed ... cooldown is
 -- reduced" and vetoed a top-scored movement power; a bare "cannot" matched "damage cannot
 -- exceed". Looking only INSIDE the drawback clause is what removes that whole failure mode.
 -- Lua patterns have no alternation, hence the word list rather than one expression.
@@ -282,15 +291,15 @@ local function HasDrawbackClause(text)
     return false
 end
 
--- Blizzard's own quality tier, delivered in the choice payload. Not a substitute for curation —
--- an Epic movement power and an Epic damage power still rank differently — but it is a real
+-- Blizzard's own quality tier, delivered in the choice payload. Not a substitute for curation - 
+-- an Epic movement power and an Epic damage power still rank differently - but it is a real
 -- signal for the powers no curated entry covers, which measurement says is most of them: only
 -- ~26% of real anima powers match any description pattern, so the rest were scoring 0 and being
 -- handed straight back. Common/Uncommon sit below both mode floors (50/49) and so still hand
 -- back; Rare/Epic clear them. Deliberately below every curated score: data never outranks judgment.
 -- The fallback scoring tables (RARITY_SCORE / POWER_TYPE / TYPE_BONUS) live in
 -- Database/AnimaPowerDB.lua, not here. They are tuning data, and a copy in this file plus a
--- copy in tools/anima_logic_check.lua drifted apart once already — the check kept passing
+-- copy in tools/anima_logic_check.lua drifted apart once already - the check kept passing
 -- against numbers the engine no longer used. One definition, read by both.
 
 -- Returns nil for a BLOCKED power (a trap, never take it) plus a reason, otherwise a 0-100
@@ -308,12 +317,12 @@ local function ScoreOption(option, mode)
 
     -- PENALTIES ARE CHECKED BEFORE ANY SCORE, curated or not. Harm stated in the power's own
     -- description outranks a number in our table, because the description is the server's
-    -- account of what the power does and the table is our opinion about it — and if the two
+    -- account of what the power does and the table is our opinion about it - and if the two
     -- disagree, the table is what's wrong. It also bounds the damage from a wrong entry in that
     -- table: a mis-keyed score can cost a bad pick, never a taken trap.
     -- The description is always present in the payload (Nilable = false), so this always runs.
     -- A drawback that is PRICED IN for this mode. Checked ahead of both vetoes because the
-    -- whole point is that the stated cost is known and accepted here — see DRAWBACK_ACCEPTED.
+    -- whole point is that the stated cost is known and accepted here - see DRAWBACK_ACCEPTED.
     -- Requires an explicit listing AND a curated score for this mode, so a mis-keyed entry
     -- cannot switch a trap back on by itself.
     local accepted = false
@@ -339,7 +348,7 @@ local function ScoreOption(option, mode)
     end
 
     -- spellID ONLY. The inherited code fell back to `option.id`, but a live probe shows that
-    -- field is 0 on every option — it identifies nothing, and mixing it into the same key space
+    -- field is 0 on every option - it identifies nothing, and mixing it into the same key space
     -- could only ever produce a bogus [0] lookup. `spellID` is nilable; when it is absent the
     -- power is simply uncurated and falls through to the description and payload signals below.
     local spellID = option.spellID
@@ -362,12 +371,12 @@ local function ScoreOption(option, mode)
         end
 
         -- Curated for the OTHER mode only. 59 entries are in that state, and dropping them to
-        -- the rarity fallback was throwing away real judgment for a guess — that guess is what
+        -- the rarity fallback was throwing away real judgment for a guess - that guess is what
         -- scored a known-good buff 46 and handed it back.
         --
         -- Scored AT the floor rather than at the other mode's number: a Phantasma power worth 88
         -- while farming is not worth 88 while clearing, so importing the figure would invert
-        -- priorities. The floor says the honest thing — worth taking, but behind anything
+        -- priorities. The floor says the honest thing - worth taking, but behind anything
         -- actually judged for this mode.
         local other = (mode == "farming") and db.SCORES_NORMAL or db.SCORES_FARMING
         local elsewhere = other and other[spellID]
@@ -378,7 +387,7 @@ local function ScoreOption(option, mode)
 
     -- Uncurated but identified as MOVEMENT from SpellEffect. Sits above the pattern groups
     -- because it is generated and locale-proof, where the movement patterns are four English
-    -- lines — and movement is the top of the farming scale, so getting it wrong is expensive.
+    -- lines - and movement is the top of the farming scale, so getting it wrong is expensive.
     -- Still below any curated score: a real judgment always wins.
     if spellID and db.MOVEMENT and db.MOVEMENT[spellID] then
         local band = bands.MOVEMENT_GOOD or 70
@@ -401,8 +410,8 @@ local function ScoreOption(option, mode)
         end
     end
 
-    -- Nothing recognised it. Fall back to what the server itself says about the power — its
-    -- quality tier, adjusted by its type — rather than 0, which would hand back roughly three
+    -- Nothing recognised it. Fall back to what the server itself says about the power - its
+    -- quality tier, adjusted by its type - rather than 0, which would hand back roughly three
     -- quarters of all powers. Both signals come free in the payload.
     local byRarity = option.rarity and db.RARITY_SCORE and db.RARITY_SCORE[option.rarity]
     if byRarity then
@@ -416,7 +425,7 @@ local function ScoreOption(option, mode)
 end
 
 -- Pick the highest-scoring safe option. Returns the button id to send, the chosen power's
--- spellID (the only durable identity — see SendChoiceResponse), its label and score, or nil
+-- spellID (the only durable identity - see SendChoiceResponse), its label and score, or nil
 -- plus a count of how many options were rejected as harmful.
 local function BestOption(info, mode)
     local bestScore, bestID, bestName, bestSpell, blocked = nil, nil, nil, nil, 0
@@ -463,22 +472,22 @@ end
 
 -- Nothing acknowledges a player-choice response: SendPlayerChoiceResponse returns nothing, and
 -- pcall succeeding only means it didn't raise. So a dropped or too-early send looked exactly
--- like success — and because `answeredChoice` was set BEFORE sending, the 0.3s retry (gated on
+-- like success - and because `answeredChoice` was set BEFORE sending, the 0.3s retry (gated on
 -- `not answeredChoice`) never fired. One silent miss was permanent, and the addon still printed
 -- "Anima power: X" for a power it had not taken.
 --
 -- Acknowledging a send is genuinely awkward and two obvious approaches are both wrong:
 --
---   * choiceID identity — it REPEATS. A probe caught 611 twice with the same two options, and
+--   * choiceID identity - it REPEATS. A probe caught 611 twice with the same two options, and
 --     `maxStacks` (5/3 on those powers) means a power really can be offered again.
---   * PLAYER_CHOICE_CLOSE — in a back-to-back power sequence the window never closes, it
+--   * PLAYER_CHOICE_CLOSE - in a back-to-back power sequence the window never closes, it
 --     transitions straight to the next choice. Seen live: a power was gained and the next frame
 --     appeared with no close event, so this reported failure for a send that had worked.
---   * button identity — `buttons[1].id` is a per-choice ordinal (1, 2 …), so "our button is
+--   * button identity - `buttons[1].id` is a per-choice ordinal (1, 2 …), so "our button is
 --     still offered" is true of almost any later choice. Useless as a signal.
 --
 -- What does hold: the POWER we chose. If the spellID we aimed at is no longer among the offered
--- options, the server moved on — whether that is our send landing or the offer advancing, there
+-- options, the server moved on - whether that is our send landing or the offer advancing, there
 -- is nothing left to retry at. That plus "no choice on screen" covers every observed case.
 local pendingSend = nil   -- { choiceID, buttonID, spellID, label, attempts }
 local SEND_RETRY_DELAY, SEND_MAX_ATTEMPTS = 0.4, 3
@@ -493,7 +502,7 @@ local choiceGen = 0
 --          -> HideUIPanel(self), unless keepOpenAfterChoice
 --
 -- Calling the API directly performs the FIRST STEP ONLY. That is why the power was granted and
--- the window stayed open anyway — the teardown never ran, because nothing had clicked anything.
+-- the window stayed open anyway - the teardown never ran, because nothing had clicked anything.
 -- So drive the real widget: these option buttons are not protected, so this is an ordinary
 -- click, and it runs precisely the path a player's click runs.
 local function FindOptionButton(buttonID)
@@ -534,7 +543,7 @@ end
 
 local SendChoiceResponse
 SendChoiceResponse = function(choiceID, buttonID, spellID, label, kind)
-    -- choiceID is used only to keep the attempt count scoped to one send chain — never as the
+    -- choiceID is used only to keep the attempt count scoped to one send chain - never as the
     -- acknowledgement, since it repeats across offerings.
     local sameChain = pendingSend and pendingSend.choiceID == choiceID
     local attempts = (sameChain and pendingSend.attempts or 0) + 1
@@ -551,15 +560,15 @@ SendChoiceResponse = function(choiceID, buttonID, spellID, label, kind)
         Debug(("clicking option button: choiceID=%s button=%s (%s), attempt %d"):format(
             tostring(choiceID), tostring(buttonID), tostring(label), attempts))
         if not pcall(widget.Click, widget) then
-            Debug("click raised — handing the choice back")
+            Debug("click raised - handing the choice back")
             pendingSend = nil
             return RestorePowerFrame()
         end
     else
-        Debug(("sending response: choiceID=%s button=%s (%s), attempt %d — no widget found, API only"):format(
+        Debug(("sending response: choiceID=%s button=%s (%s), attempt %d - no widget found, API only"):format(
             tostring(choiceID), tostring(buttonID), tostring(label), attempts))
         if not pcall(C_PlayerChoice.SendPlayerChoiceResponse, buttonID) then
-            Debug("send raised — handing the choice back")
+            Debug("send raised - handing the choice back")
             pendingSend = nil
             return RestorePowerFrame()
         end
@@ -590,7 +599,7 @@ SendChoiceResponse = function(choiceID, buttonID, spellID, label, kind)
         end
 
         if pendingSend.spellID and not stillOffered then
-            -- The offer moved on. Either our response landed, or the next power replaced it —
+            -- The offer moved on. Either our response landed, or the next power replaced it - 
             -- both mean there is nothing left to retry at.
             Notify(("%s: %s"):format(pendingSend.kind or "Anima power", pendingSend.label or "taken"))
             pendingSend = nil
@@ -605,13 +614,13 @@ SendChoiceResponse = function(choiceID, buttonID, spellID, label, kind)
         end
 
         if pendingSend.attempts < SEND_MAX_ATTEMPTS then
-            Debug(("response did not land (attempt %d, choiceID=%s button=%s, %s still offered) — retrying"):format(
+            Debug(("response did not land (attempt %d, choiceID=%s button=%s, %s still offered) - retrying"):format(
                 pendingSend.attempts, tostring(cur.choiceID), tostring(pendingSend.buttonID),
                 tostring(pendingSend.label)))
             answeredChoice = false
             SendChoiceResponse(choiceID, pendingSend.buttonID, pendingSend.spellID, pendingSend.label, pendingSend.kind)
         else
-            Debug(("response did not land after %d attempts (choiceID=%s button=%s, %s still offered) — the choice is yours"):format(
+            Debug(("response did not land after %d attempts (choiceID=%s button=%s, %s still offered) - the choice is yours"):format(
                 pendingSend.attempts, tostring(cur.choiceID), tostring(pendingSend.buttonID),
                 tostring(pendingSend.label)))
             pendingSend = nil
@@ -649,7 +658,7 @@ local MAX_CLIMB_ATTEMPTS = 5
 --     `index` against `highestAvailableLayerIndex`. The former is filled by Setup from
 --     `optionInfo.orderIndex` (0-based); the latter is a 1-based position in gossipOptions. For
 --     the top layer they can never be equal, so it selects nothing. Observed live: 16 layers,
---     `activeButtons=6 [12,15,5,14,4,13]` — orderIndexes, where 15 IS layer 16, while the helper
+--     `activeButtons=6 [12,15,5,14,4,13]` - orderIndexes, where 15 IS layer 16, while the helper
 --     hunted for 16 and gave up.
 --   * Only six layer buttons exist, recycled across pages, so "find the button for layer N" is
 --     unreliable by construction.
@@ -658,7 +667,7 @@ local MAX_CLIMB_ATTEMPTS = 5
 --
 -- So: pick the highest selectable option and send its orderIndex. That IS pressing Climb, with
 -- no pool, paging or selection state in between. (Unlike the anima power choice, there is no
--- client-side teardown living in the click path here — hence no widget click needed.)
+-- client-side teardown living in the click path here - hence no widget click needed.)
 local function ClimbHighestLayer()
     if not On("torghast", "autoClimb") or not MayAutomate() then return end
     local picker = _G["TorghastLevelPickerFrame"]
@@ -673,7 +682,7 @@ local function ClimbHighestLayer()
             local svc = GetServices()
             if svc and svc.ScheduleOnce then svc.ScheduleOnce("torghast_climb_open", 0.4, ClimbHighestLayer) end
         else
-            Debug("wayfinder: no layers offered — leaving it for you")
+            Debug("wayfinder: no layers offered - leaving it for you")
         end
         return
     end
@@ -690,24 +699,24 @@ local function ClimbHighestLayer()
         end
     end
     if not best then
-        Debug("wayfinder: no layer is selectable — leaving it for you")
+        Debug("wayfinder: no layer is selectable - leaving it for you")
         return
     end
 
     -- The same two preconditions the Climb button enforces (UpdatePortalButtonState). Bypassing
     -- the button means enforcing them ourselves rather than inheriting its disabled state.
     if not rawget(picker, "isPartyLeader") then
-        Debug("wayfinder: not the group leader — the climb is yours to start")
+        Debug("wayfinder: not the group leader - the climb is yours to start")
         return
     end
     local okTower, inTower = pcall(C_PartyInfo and C_PartyInfo.IsPartyInJailersTower)
     if not (okTower and inTower) then
-        Debug("wayfinder: group isn't gathered at the tower yet — leaving it for you")
+        Debug("wayfinder: group isn't gathered at the tower yet - leaving it for you")
         return
     end
 
     if not pcall(C_GossipInfo.SelectOptionByIndex, best.orderIndex) then
-        Debug("wayfinder: sending the layer failed — yours to press")
+        Debug("wayfinder: sending the layer failed - yours to press")
         return
     end
 
@@ -721,7 +730,7 @@ end
 -- IMPORTANT: that dialog is shared by ALL LFG content, so accepting it on sight would also
 -- accept a dungeon or battleground pop nobody asked us to touch. The gate is CAUSAL, not
 -- locational: we answer a prompt only when it follows a Climb that WE pressed, seconds earlier.
--- Being in a Torghast party is a place — you can be stood in it with a dungeon queue popping —
+-- Being in a Torghast party is a place - you can be stood in it with a dungeon queue popping - 
 -- whereas having just pressed Climb is the actual reason this prompt exists.
 --
 -- Armed by pressing Climb, disarmed on a timer if no prompt follows, and consumed the moment one
@@ -735,11 +744,11 @@ function DelveEngine.GetEntranceState()
     }
 end
 
--- NOT AUTOMATABLE — do not re-attempt. The ready prompt's enter button runs `AcceptProposal()`,
+-- NOT AUTOMATABLE - do not re-attempt. The ready prompt's enter button runs `AcceptProposal()`,
 -- which is a PROTECTED function: Blizzard deliberately prevents addons from accepting a queue
 -- pop. Clicking the widget from addon code produced "Interface action failed because of an
 -- AddOn" and did nothing, and pcall reported success because the call was refused rather than
--- raised — the same trap as the player-choice send.
+-- raised - the same trap as the player-choice send.
 --
 -- There is no supported route to this. Selecting the layer (ClimbHighestLayer above) is the last
 -- step automation can take; pressing Enter on the prompt is the player's, by design.
@@ -749,7 +758,7 @@ end
 -- ============================================================
 
 -- Arms a one-shot RAW dump of the next choice payload. Exists because this file has now been
--- wrong three times about what a field means at runtime — requiresSelection read as "a weighty
+-- wrong three times about what a field means at runtime - requiresSelection read as "a weighty
 -- decision" when it only removes the close button, IsWaitingForPlayerChoiceResponse read as
 -- "our send is in flight" when it means "a choice is open", and a send that reported success
 -- without landing. Every one of those was a guess about a shape nobody had printed.
@@ -766,7 +775,7 @@ function DelveEngine.ArmProbe()
     probeArmed = true
     -- Printed, not routed to debug: this is the reply to /jq probe, and a diagnostic you
     -- invoked that answers only in the debug channel is a diagnostic that looks broken.
-    print("|cff00ccffJustQuest:|r Probe armed. Open a power choice — auto-select is suppressed "
+    print("|cff00ccffJustQuest:|r Probe armed. Open a power choice - auto-select is suppressed "
           .. "for that one, and the window is left visible so you can compare it against the dump.")
 end
 
@@ -780,7 +789,7 @@ end
 -- Walk the actual frame, not the API payload. This is the half that matters when
 -- GetCurrentPlayerChoiceInfo returns nothing while a window is plainly on screen: the payload
 -- says "no choice", the widgets say otherwise, and only one of them can be right. Everything is
--- guarded — frame internals are Blizzard's and change without notice.
+-- guarded - frame internals are Blizzard's and change without notice.
 local function DumpFrame()
     local f = PlayerChoiceFrame
     if not f then print("  |cffff6666PlayerChoiceFrame does not exist|r") return end
@@ -880,7 +889,7 @@ local function DumpProbe(info)
     print("|cff00ccff===== JustQuest anima probe =====|r")
     print(("  choiceID=%s  kit=|cffffd100%s|r  options=%d"):format(
         tf(info.choiceID), tostring(info.uiTextureKit), #(info.options or {})))
-    print(("  requiresSelection=%s |cff888888(modal only — hides the close button)|r"):format(tf(info.requiresSelection)))
+    print(("  requiresSelection=%s |cff888888(modal only - hides the close button)|r"):format(tf(info.requiresSelection)))
     print(("  keepOpenAfterChoice=%s   waitingForPlayer=%s |cff888888(true whenever a choice is open)|r"):format(
         tf(info.keepOpenAfterChoice), tf(call(C_PlayerChoice.IsWaitingForPlayerChoiceResponse))))
     print(("  numRerolls=%s  remainingTime=%s"):format(
@@ -923,13 +932,13 @@ local function AcceptScoredPower(info)
 
     local buttonID, name, score, blocked, spellID = BestOption(info, mode)
 
-    -- Every option is a trap, or none is usable. THIS is the real decision — which harm to
-    -- accept — so it goes back to the player.
+    -- Every option is a trap, or none is usable. THIS is the real decision - which harm to
+    -- accept - so it goes back to the player.
     -- A reroll answers this offering: mark it, or the 0.3s second pass takes a power from
     -- the offering the server is replacing. The reroll's own update clears the mark.
     if not buttonID then
         if TryReroll() then lastChoiceID, answeredChoice = info.choiceID, true return end
-        Debug(("nothing safe to take (%d blocked) — handing it back"):format(blocked))
+        Debug(("nothing safe to take (%d blocked) - handing it back"):format(blocked))
         lastChoiceID, answeredChoice = info.choiceID, true
         return RestorePowerFrame()
     end
@@ -937,14 +946,14 @@ local function AcceptScoredPower(info)
     -- Below the floor, but SAFE. The floor governs rerolling, not handing back: a Torghast
     -- power window has to be answered to carry on, so handing it back does not spare the
     -- player a decision, it just makes them click through the same options we already
-    -- ranked. Measured, this was 23.5% of farming choices and 4.7% of clearing ones — all of
+    -- ranked. Measured, this was 23.5% of farming choices and 4.7% of clearing ones - all of
     -- them cases where nothing on offer was harmful, only unremarkable.
     --
     -- The protection that matters is the blocklist, and it is independent of this: a blocked
     -- power is never the best option because it is never an option at all.
     if score < floor then
         if TryReroll() then lastChoiceID, answeredChoice = info.choiceID, true return end
-        Debug(("best %s scored %s, under the floor of %d — taking it anyway, nothing here is harmful")
+        Debug(("best %s scored %s, under the floor of %d - taking it anyway, nothing here is harmful")
               :format(tostring(name), tostring(score), floor))
     end
 
@@ -953,7 +962,7 @@ end
 
 -- The API is not the only source of the payload. Blizzard stores the choice it built the window
 -- from on the frame itself (`PlayerChoiceFrameMixin`: `self.choiceInfo = choiceInfo`), and a live
--- frame walk showed complete option data — header, spellID, rarity, buttons — at a moment when
+-- frame walk showed complete option data - header, spellID, rarity, buttons - at a moment when
 -- GetCurrentPlayerChoiceInfo described no choice at all. That combination left a real, pending
 -- choice sitting unanswered on screen, because we only ever asked the API.
 --
@@ -962,7 +971,7 @@ end
 -- Returns (info, "api"|"frame") on success, or (nil, reason) where reason is one of:
 --   "no-window"  nothing on screen; nothing is arriving, so don't poll
 --   "stale"      a window is up but nothing awaits an answer (the choice you just took)
---   "not-ready"  a window is up, a choice IS pending, the data hasn't landed yet — poll
+--   "not-ready"  a window is up, a choice IS pending, the data hasn't landed yet - poll
 -- One place decides; callers just report. The three cases were previously decided here and
 -- re-decided by the caller, which is how they drift apart.
 local function CurrentChoiceInfo()
@@ -990,7 +999,7 @@ local function AcceptPower()
     if not (C_PlayerChoice and C_PlayerChoice.GetCurrentPlayerChoiceInfo
             and C_PlayerChoice.SendPlayerChoiceResponse) then return end
     if not probeArmed and not MayAutomate() then
-        Debug("modifier held / not automating — the choice is yours")
+        Debug("modifier held / not automating - the choice is yours")
         return RestorePowerFrame()
     end
 
@@ -1002,12 +1011,12 @@ local function AcceptPower()
         -- Only "not-ready" is worth waiting on. PLAYER_CHOICE_UPDATE also fires while a choice
         -- is torn down after being answered, and polling that is pure waste.
         if source == "no-window" then
-            Debug("no choice info and no window on screen — nothing pending")
+            Debug("no choice info and no window on screen - nothing pending")
             infoPolls = 0
             return
         end
         if source == "stale" then
-            Debug("window still up but nothing awaiting an answer — stale frame, leaving it")
+            Debug("window still up but nothing awaiting an answer - stale frame, leaving it")
             infoPolls = 0
             return RestorePowerFrame()
         end
@@ -1023,7 +1032,7 @@ local function AcceptPower()
         else
             -- A window is up but the API will not describe it. This is precisely the case the
             -- frame walk exists for, so dump it rather than just giving up silently.
-            Debug("choice info never populated — dumping the frame and leaving it for you")
+            Debug("choice info never populated - dumping the frame and leaving it for you")
             DumpFrame()
             RestorePowerFrame()
         end
@@ -1035,7 +1044,7 @@ local function AcceptPower()
         Debug("choice read from the frame cache (the API returned nothing for it)")
     end
 
-    -- Probe consumes the choice: dump it, leave it on screen, select nothing — and keep
+    -- Probe consumes the choice: dump it, leave it on screen, select nothing - and keep
     -- selecting nothing for this choice, including on the retry pass.
     if probeArmed then
         probeArmed, probedChoiceID = false, info.choiceID
@@ -1043,7 +1052,7 @@ local function AcceptPower()
         return RestorePowerFrame()
     end
     if probedChoiceID and probedChoiceID == info.choiceID then
-        Debug("probed choice — leaving it for you")
+        Debug("probed choice - leaving it for you")
         return RestorePowerFrame()
     end
 
@@ -1054,7 +1063,7 @@ local function AcceptPower()
 
     -- Torghast-style power choice: several options, all of them powers, one to pick. This is
     -- the one place a multi-option choice is auto-answered, and only because every option has
-    -- been scored against curated data — see AnimaPowerDB.
+    -- been scored against curated data - see AnimaPowerDB.
     if IsScoredChoice(info) then
         if not On("torghast", "autoSelectPower") then return RestorePowerFrame() end
         return AcceptScoredPower(info)
@@ -1075,18 +1084,18 @@ local function AcceptPower()
     if not On("delve", "autoAcceptPower") then return RestorePowerFrame() end
     if not IsInDelve() then return RestorePowerFrame() end
 
-    -- NOTE: no `requiresSelection` check. It only means the window has no close button — the
+    -- NOTE: no `requiresSelection` check. It only means the window has no close button - the
     -- two things Blizzard uses it for are hiding CloseButton and refusing
-    -- OnCloseUIFromExitButton — not "this is a weighty decision", which is how it was
+    -- OnCloseUIFromExitButton - not "this is a weighty decision", which is how it was
     -- originally read. That misreading silently disabled the scored path entirely; it was
     -- quarantined here rather than fixed, which left the same wrong bail on a path where it is
     -- wrong for the same reason. A modal window is the one you MOST want answered for you.
     --
     -- A delve power is offered one at a time: one option, one button, click it. So there's
     -- nothing to choose between and nothing to filter. More than one option means it ISN'T
-    -- the usual power hand-out — it's a real choice — so hand it back rather than guess.
+    -- the usual power hand-out - it's a real choice - so hand it back rather than guess.
     if #info.options > 1 then
-        Debug(("%d options — a real choice, handing it back"):format(#info.options))
+        Debug(("%d options - a real choice, handing it back"):format(#info.options))
         lastChoiceID, answeredChoice = info.choiceID, true
         return RestorePowerFrame()
     end
@@ -1099,7 +1108,7 @@ local function AcceptPower()
     end
     -- The server wanting a second yes is the server asking. That's the player's to give.
     if button.confirmation then
-        Debug("power asks for confirmation — handing it back")
+        Debug("power asks for confirmation - handing it back")
         lastChoiceID, answeredChoice = info.choiceID, true
         return RestorePowerFrame()
     end
@@ -1108,7 +1117,7 @@ local function AcceptPower()
     -- (Blizzard tears the window down in the button's click path, not on the server response).
     -- This used to call the API directly and then hand-close the frame on a 0.3s timer, which
     -- is why taking a delve power felt slower than a Torghast one. It also gains the send
-    -- verification the scored path already had — the API alone reports success even when the
+    -- verification the scored path already had - the API alone reports success even when the
     -- response never lands.
     return SendChoiceResponse(info.choiceID, button.id, power.spellID, power.header, "Delve power")
 end
@@ -1126,7 +1135,7 @@ local function PendingOwner()
     end
     -- The choice data isn't always populated this early. The delve gate doesn't need it, so
     -- it still answers; a scored kit that arrives late just isn't pre-hidden (a brief flash,
-    -- not a failure — AcceptPower still handles it on the 0.05s pass).
+    -- not a failure - AcceptPower still handles it on the 0.05s pass).
     if On("delve", "autoAcceptPower") and IsInDelve() then return "delve" end
     return nil
 end
@@ -1184,52 +1193,74 @@ end
 -- Tier selection
 -- ============================================================
 
--- The picker's gossip options ARE the tiers, and selecting one enters the delve. So this
--- runs in two halves: preselect the tier in the UI (cosmetic, pokes Blizzard's frame the
--- way its own dropdown does), then — only if you asked for it — actually go in.
-local function SelectTier(picker)
-    if not On("delve", "autoTier") or not MayAutomate() then return end
+-- The picker is opened by the interaction manager (TieredEntrance), not gossip: its tiers come
+-- from C_DelvesUI and entering is C_DelvesUI.SelectDelveEntranceTier. So this runs in two
+-- halves: preselect the tier in the UI (cosmetic, pokes Blizzard's frame the way its own
+-- dropdown does), then - only if you asked for it - actually go in.
 
-    -- 12.1.0 gave this same frame a second job: it now also runs Lairs, whose tiers can put you
-    -- into an LFG queue (`queueAsLFG`). A delve-tier preference is not consent to be queued for
-    -- group content, so anything the game does not call a delve is left alone. Fail open — if
-    -- the type can't be read, behave as before rather than silently stopping on delves.
+-- 12.1.0 gave this same frame a second job: it now also runs Lairs, whose tiers can put you
+-- into an LFG queue (`queueAsLFG`). A delve-tier preference is not consent to be queued for
+-- group content, so anything the game does not call a delve is left alone. Fail open - if
+-- the type can't be read, behave as before rather than silently stopping on delves.
+local function IsDelveEntrance()
     if C_DelvesUI and C_DelvesUI.GetTieredEntranceType and Enum and Enum.TieredEntranceType then
         local okType, entranceType = pcall(C_DelvesUI.GetTieredEntranceType)
         if okType and entranceType and entranceType ~= Enum.TieredEntranceType.Delve then
-            Debug(("entrance type %s isn't a delve — leaving the picker to you"):format(tostring(entranceType)))
-            return
+            Debug(("entrance type %s isn't a delve - leaving the picker to you"):format(tostring(entranceType)))
+            return false
         end
+    end
+    return true
+end
+
+-- With a run already in progress (stepped out, or a party member walked in) the picker
+-- locks itself to that run's tier and greys out the dropdown. Choosing a different tier
+-- there isn't something the player could do by hand, so leave the picker alone.
+local function PickerLocked(picker)
+    if C_DelvesUI and C_DelvesUI.HasActiveDelve then
+        local ok, active = pcall(C_DelvesUI.HasActiveDelve)
+        if ok and active then return true end
+    end
+    local dropdown = picker.Dropdown
+    if dropdown and dropdown.IsEnabled then
+        local ok, enabled = pcall(dropdown.IsEnabled, dropdown)
+        if ok and not enabled then return true end
+    end
+    return false
+end
+
+local function SelectTier(picker)
+    if not On("delve", "autoTier") or not MayAutomate() then return end
+    if not IsDelveEntrance() then return end
+    if PickerLocked(picker) then
+        Debug("the picker is locked to an active run - leaving it to you")
+        return
     end
 
     local desired = Get("delve", "preferredTier") or 1
     local services = GetServices()
 
-    local ok, options = pcall(C_GossipInfo.GetOptions)
-    if not ok or type(options) ~= "table" or #options == 0 then
-        Debug("no options on the picker yet")
+    local ok, tiers = pcall(picker.GetTierInfos, picker)
+    if (not ok or type(tiers) ~= "table") and C_DelvesUI and C_DelvesUI.GetDelveEntranceTiers then
+        ok, tiers = pcall(C_DelvesUI.GetDelveEntranceTiers)
+    end
+    if not ok or type(tiers) ~= "table" or #tiers == 0 then
+        Debug("no tiers on the picker yet")
         return
     end
-    table.sort(options, function(a, b) return (a.orderIndex or 0) < (b.orderIndex or 0) end)
 
-    -- Match on orderIndex, not list position: a tier you can't queue for isn't listed, so
-    -- options[3] is not necessarily tier 3.
+    -- Match on the tier number, not list position.
     local target
-    for _, option in ipairs(options) do
-        if option.orderIndex == (desired - 1) then target = option break end
+    for _, info in ipairs(tiers) do
+        if info.tier == desired then target = info break end
     end
     if not target then
-        Debug(("tier %d isn't offered (%d options)"):format(desired, #options))
+        Debug(("tier %d isn't offered (%d tiers)"):format(desired, #tiers))
         return
     end
-
-    if target.status and Enum and Enum.GossipOptionStatus then
-        local available = target.status == Enum.GossipOptionStatus.Available
-                       or target.status == Enum.GossipOptionStatus.AlreadyComplete
-        if not available then
-            Debug(("tier %d isn't available right now"):format(desired))
-            return
-        end
+    if not target.unlocked then
+        Debug(("tier %d isn't available right now"):format(desired))
+        return
     end
 
     -- Don't re-pick the same tier on every picker refresh.
@@ -1244,31 +1275,46 @@ local function SelectTier(picker)
         local call = (services and services.SafeCall) or function(f, ...) return pcall(f, ...) end
         call(function()
             if picker.DelveRewardsContainerFrame then picker.DelveRewardsContainerFrame:Hide() end
-            if picker.SetSelectedLevel then picker:SetSelectedLevel(target.orderIndex) end
-            if picker.SetSelectedOption then picker:SetSelectedOption(target) end
+            picker:SetSelectedTierInfo(target)
             if picker.Dropdown and picker.Dropdown.Update then picker.Dropdown:Update() end
-            if picker.UpdateWidgets and target.gossipOptionID then picker:UpdateWidgets(target.gossipOptionID) end
+            if picker.UpdateWidgets then picker:UpdateWidgets() end
             if picker.DelveRewardsContainerFrame and picker.DelveRewardsContainerFrame.SetRewards then
                 picker.DelveRewardsContainerFrame:SetRewards()
             end
             if picker.UpdatePortalButtonState then picker:UpdatePortalButtonState() end
-            pcall(SetCVar, "lastSelectedDelvesTier", target.orderIndex + 1)
         end)
-        Notify(("Delve: selected %s"):format(target.name or ("tier " .. desired)))
+        Notify(("Delve: selected tier %d"):format(desired))
     end
 
     if not On("delve", "autoEnter") then return end
     if services and services.ScheduleOnce then
         services.ScheduleOnce("delve_enter", 0.2, function()
+            -- Re-check at fire time: the picker may have closed, the tier may have been changed
+            -- by hand, or the party state may have changed what the enter button allows.
+            if not picker:IsVisible() or not IsDelveEntrance() or PickerLocked(picker) then return end
+            local okSel, selected = pcall(picker.GetSelectedTierInfo, picker)
+            if not okSel or not selected or selected.tier ~= desired then return end
+            local okCan, canEnter = pcall(picker.CanEnterDelve, picker)
+            if not okCan or not canEnter then
+                Debug("the picker won't let you in at tier " .. desired .. " - leaving it to you")
+                return
+            end
             Debug("entering delve at tier " .. desired)
-            local enterOK = pcall(C_GossipInfo.SelectOptionByIndex, target.orderIndex)
-            if not enterOK then Debug("enter failed — the picker is still yours") end
+            local enterOK = pcall(C_DelvesUI.SelectDelveEntranceTier, desired)
+            if not enterOK then Debug("enter failed - the picker is still yours") end
         end)
     end
 end
 
+-- Reads Enum directly rather than through Services.GetEnumValue so the check does not
+-- depend on the Services module being loaded.
+local function IsTieredEntrance(interactionType)
+    local tiered = Enum and Enum.PlayerInteractionType and Enum.PlayerInteractionType.TieredEntrance
+    return tiered and interactionType == tiered or false
+end
+
 -- ============================================================
--- Events (own frame — independent of the quest-automation gate)
+-- Events (own frame - independent of the quest-automation gate)
 -- ============================================================
 
 frame:RegisterEvent("PLAYER_CHOICE_UPDATE")
@@ -1276,6 +1322,8 @@ frame:RegisterEvent("PLAYER_CHOICE_CLOSE")
 frame:RegisterEvent("GOSSIP_SHOW")
 frame:RegisterEvent("GOSSIP_CLOSED")
 frame:RegisterEvent("JAILERS_TOWER_LEVEL_UPDATE")
+frame:RegisterEvent("PLAYER_INTERACTION_MANAGER_FRAME_SHOW")
+frame:RegisterEvent("PLAYER_INTERACTION_MANAGER_FRAME_HIDE")
 frame:SetScript("OnEvent", function(_, event, arg1, arg2)
     if event == "JAILERS_TOWER_LEVEL_UPDATE" then
         torghastFloor, torghastWing = arg1 or 1, arg2
@@ -1301,23 +1349,31 @@ frame:SetScript("OnEvent", function(_, event, arg1, arg2)
             return
         end
 
-        if arg1 ~= "delves-difficulty-picker" then return end
+    elseif event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" then
+        if not IsTieredEntrance(arg1) then return end
         if not On("delve", "autoTier") then return end
-        local picker = _G["DelvesDifficultyPickerFrame"]
-        if not picker then return end
         local services = GetServices()
         if services and services.ScheduleOnce then
+            -- The picker is demand-loaded and fills its tiers in its own show handler, so look
+            -- it up after that has run.
             services.ScheduleOnce("delve_tier", 0.2, function()
-                if picker:IsVisible() then SelectTier(picker) end
+                local picker = _G["DelvesDifficultyPickerFrame"]
+                if picker and picker:IsVisible() then SelectTier(picker) end
             end)
+        end
+
+    elseif event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" then
+        if not IsTieredEntrance(arg1) then return end
+        local services = GetServices()
+        if services and services.CancelScheduled then
+            services.CancelScheduled("delve_tier")
+            services.CancelScheduled("delve_enter")
         end
 
     elseif event == "GOSSIP_CLOSED" then
         local services = GetServices()
         climbAttempts = 0  -- a new wayfinder session starts fresh
         if services and services.CancelScheduled then
-            services.CancelScheduled("delve_tier")
-            services.CancelScheduled("delve_enter")
             services.CancelScheduled("torghast_climb_open")
             services.CancelScheduled("torghast_climb")
         end
@@ -1328,7 +1384,7 @@ function DelveEngine.Initialize()
     -- Frame + events wired at load; every handler re-checks its own toggle.
 end
 
--- Disabling cancels every timer, including periodic recovery — so a choice hidden right now
+-- Disabling cancels every timer, including periodic recovery - so a choice hidden right now
 -- would stay invisible. Hand it back.
 function DelveEngine.OnDisable()
     pendingSend = nil

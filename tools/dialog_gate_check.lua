@@ -2,7 +2,7 @@
 -- Services.lua and QuestEngine.lua against minimal WoW stubs:
 --
 --   1. The early quest filter (QuestEngine.GetActionableQuests / Services.HasActionableQuestContent).
---      A quest the addon will never act on must count as absent — when it didn't, one filtered
+--      A quest the addon will never act on must count as absent - when it didn't, one filtered
 --      quest at an NPC stopped its vendor and dialog from ever being handled.
 --   2. The manual conversation: a modifier held when a dialog opens keeps the whole
 --      conversation manual until the NPC is talked to again, and only while it's on screen.
@@ -57,7 +57,7 @@ local modules = {
     Config = { Get = function(_, key) return settings[key] end },
     SafetyEngine = { ShouldAcceptQuest = function(questID) return questID ~= 6 end },  -- 6 = type off
 }
-local ns = { Database = { BLOCKED_QUESTS = {} }, Constants = { TIMING = {} } }
+local ns = { Database = { BLOCKED_QUESTS = {} }, Constants = { TIMING = {}, COLORS = { EMPHASIS = "|cffffd100" } } }
 ns.Core = {
     RegisterModule = function(name, m) modules[name] = m end,
     GetModule = function(name) return modules[name] end,
@@ -357,6 +357,8 @@ Offer(OneButton({ id = 11, rewardQuestID = 6 }))
 check("...unless the quest is filtered (type turned off)", #sent, 0)
 Offer(OneButton({ id = 11, rewardQuestID = 42, confirmation = "Are you sure?" }))
 check("...or the server asks for confirmation", #sent, 0)
+Offer(OneButton({ id = 11, rewardQuestID = 42, confirmation = "" }))
+check("...even with empty confirmation text (the game's button still asks)", #sent, 0)
 Offer(OneButton({ id = 11 }))
 check("...or the button grants no quest", #sent, 0)
 Offer({ choiceID = 7, options = { { buttons = { { id = 1, rewardQuestID = 42 }, { id = 2, rewardQuestID = 43 } } } } })
@@ -383,14 +385,16 @@ C_Container = {
     UseContainerItem = function(b, s) used[#used + 1] = s end,
     GetContainerItemCooldown = function() return 0, 0 end,
 }
-local function Slot(itemID, questID, isBound, isActive)
-    return { info = { itemID = itemID, isBound = isBound, stackCount = 1 },
+local function Slot(itemID, questID, isBound, isActive, hasNoValue)
+    return { info = { itemID = itemID, isBound = isBound, stackCount = 1, hasNoValue = hasNoValue or false },
              quest = { isQuestItem = true, questID = questID, isActive = isActive or false } }
 end
 local function Scan() used = {}; CE.OnBagUpdateDelayed(); advance(1.5) end
 
-bag = { Slot(19228, 50, false) }                 -- tradeable (Darkmoon deck)
+bag = { Slot(19228, 50, false) }                 -- tradeable with a sell price (Darkmoon deck)
 Scan(); check("tradeable quest starter: never used", #used, 0)
+bag = { Slot(1357, 136, false, false, true) }    -- never binds, sells for nothing (treasure map)
+Scan(); check("unbound starter with no value: used", used[1], 1)
 bag = { Slot(1, 51, true, true) }                -- already on that quest
 Scan(); check("quest already active: not used", #used, 0)
 bag = { Slot(2, 6, true) }                       -- quest type turned off
@@ -456,4 +460,5 @@ if failures == 0 then
     print("dialog gate checks: all passed")
 else
     print(string.format("dialog gate checks: %d FAILED", failures))
+    error("dialog gate checks failed", 0)  -- the runner counts only a raised error as a failure
 end

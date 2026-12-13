@@ -85,7 +85,7 @@ function Config.Set(module, key, value)
         JustQuest.Core.SetupEvents()
     end
     
-    if module == "gossip" and (key == "whitelist" or key == "blacklist") then
+    if module == "gossip" and (key == "whitelist" or key == "blacklistAdded" or key == "blacklistRemoved") then
         local safetyEngine = JustQuest.Core.GetModule("SafetyEngine")
         if safetyEngine and safetyEngine.RebuildLists then
             safetyEngine.RebuildLists()
@@ -100,36 +100,6 @@ function Config.Set(module, key, value)
         end
     end
 
-    if module == "gearSwap" and (key == "advisorEnabled" or key == "minUpgradePct"
-                                 or key == "foreverPawnScales") then
-        local advisor = JustQuest.Core.GetModule("GearAdvisor")
-        if advisor and advisor.RescanNow then
-            advisor.RescanNow()
-        end
-    end
-
-    -- Rescan in BOTH directions, unlike the toggles above: turning this off has to bring
-    -- back the recommendations it was suppressing, and the bags haven't moved either way.
-    if module == "gearSwap" and (key == "respectEquipmentSets" or key == "protectProfessionGear") then
-        local advisor = JustQuest.Core.GetModule("GearAdvisor")
-        if advisor and advisor.RescanNow then
-            advisor.RescanNow()
-        end
-    end
-
-    if module == "gearSwap" and key == "weightItemLevel" then
-        local inj = JustQuest.Core.GetModule("PawnStatInjection")
-        if inj and inj.Refresh then
-            inj.Refresh()
-        end
-        -- Every score just changed even though the bags didn't, so ask for a scan that
-        -- doesn't take "bags look identical" for an answer.
-        local advisor = JustQuest.Core.GetModule("GearAdvisor")
-        if advisor and advisor.RescanNow then
-            advisor.RescanNow()
-        end
-    end
-    
     if not module and key == "debugMode" then
         JustQuest._debugMode = (value and true) or false
         -- Push to Services cache so Services.Debug() never needs GetModule
@@ -140,19 +110,20 @@ function Config.Set(module, key, value)
         Debug("Debug mode " .. (value and "enabled" or "disabled"))
     end
 
-    if JustQuestDB then
-        JustQuestDB.profile = database.profile
-    end
+    Config.Save()
 end
 
 function Config.Save()
-    if JustQuestDB then
+    -- AceDB already persists the live profile under profiles[profileKey].
+    -- "profile" is one of AceDB's own section keys, so writing the flat
+    -- profile there makes AceDB's logout cleanup call next() on a boolean.
+    if JustQuestDB and not dbObj then
         JustQuestDB.profile = database.profile
     end
 end
 
 function Config.IsDebugMode()
-	return debugMode
+    return debugMode
 end
 
 -- ============================================================
@@ -208,6 +179,43 @@ function Config.RemoveGossipWhitelist(text)
     return false
 end
 
+-- The gossip blacklist is the built-in keywords (Constants.GOSSIP_BLACKLIST_DEFAULTS) minus
+-- gossip.blacklistRemoved, plus gossip.blacklistAdded. Only the changes are saved: a saved
+-- copy of the whole list was merged by AceDB index by index into the default array, so a
+-- removed keyword came back at the next login.
+local function IsDefaultGossipKeyword(keyword)
+    for _, entry in ipairs(JustQuest.Constants.GOSSIP_BLACKLIST_DEFAULTS or {}) do
+        if entry == keyword then return true end
+    end
+    return false
+end
+
+-- A fresh copy: the stored set may be the shared defaults table itself.
+local function GossipBlacklistSet(key)
+    local copy = {}
+    for keyword, on in pairs(Config.Get("gossip", key) or {}) do copy[keyword] = on end
+    return copy
+end
+
+-- The effective blacklist, built-in order first, then the player's additions sorted.
+function Config.GetGossipBlacklist()
+    local removed = Config.Get("gossip", "blacklistRemoved") or {}
+    local list, seen = {}, {}
+    for _, keyword in ipairs(JustQuest.Constants.GOSSIP_BLACKLIST_DEFAULTS or {}) do
+        if not removed[keyword] and not seen[keyword] then
+            list[#list + 1] = keyword
+            seen[keyword] = true
+        end
+    end
+    local added = {}
+    for keyword in pairs(Config.Get("gossip", "blacklistAdded") or {}) do
+        if type(keyword) == "string" and not seen[keyword] then added[#added + 1] = keyword end
+    end
+    table.sort(added)
+    for _, keyword in ipairs(added) do list[#list + 1] = keyword end
+    return list
+end
+
 function Config.AddGossipBlacklist(text)
     local services = JustQuest.Core.GetModule("Services")
     if not services then return end
@@ -218,15 +226,21 @@ function Config.AddGossipBlacklist(text)
         return false
     end
     
-    local blacklist = Config.Get("gossip", "blacklist") or {}
-    for i=1,#blacklist do 
-        if blacklist[i] == cleanText then 
+    for _, keyword in ipairs(Config.GetGossipBlacklist()) do
+        if keyword == cleanText then
             Debug("Already in blacklist: " .. cleanText)
-            return false 
-        end 
+            return false
+        end
     end
-    table.insert(blacklist, cleanText)
-    Config.Set("gossip", "blacklist", blacklist)
+    if IsDefaultGossipKeyword(cleanText) then
+        local removed = GossipBlacklistSet("blacklistRemoved")
+        removed[cleanText] = nil
+        Config.Set("gossip", "blacklistRemoved", removed)
+    else
+        local added = GossipBlacklistSet("blacklistAdded")
+        added[cleanText] = true
+        Config.Set("gossip", "blacklistAdded", added)
+    end
     
     Debug("Added to blacklist: " .. cleanText)
     return true
@@ -242,18 +256,64 @@ function Config.RemoveGossipBlacklist(text)
         return false
     end
     
-    local blacklist = Config.Get("gossip", "blacklist") or {}
-    for i = #blacklist, 1, -1 do
-        if blacklist[i] == cleanText then
-            table.remove(blacklist, i)
-            Config.Set("gossip", "blacklist", blacklist)
-            Debug("Removed from blacklist: " .. cleanText)
-            return true
-        end
+    local added = GossipBlacklistSet("blacklistAdded")
+    if added[cleanText] then
+        added[cleanText] = nil
+        Config.Set("gossip", "blacklistAdded", added)
+        Debug("Removed from blacklist: " .. cleanText)
+        return true
+    end
+    local removed = GossipBlacklistSet("blacklistRemoved")
+    if IsDefaultGossipKeyword(cleanText) and not removed[cleanText] then
+        removed[cleanText] = true
+        Config.Set("gossip", "blacklistRemoved", removed)
+        Debug("Removed from blacklist: " .. cleanText)
+        return true
     end
     
     Debug("Not found in blacklist: " .. cleanText)
     return false
+end
+
+-- Back to the built-in keywords: the player's additions and removals are both dropped.
+function Config.ResetGossipBlacklist()
+    Config.Set("gossip", "blacklistAdded", {})
+    Config.Set("gossip", "blacklistRemoved", {})
+end
+
+-- Older versions saved the whole list as gossip.blacklist. AceDB kept only the indices that
+-- differed from the default array and refilled the nil ones at login, so the list the player
+-- had is saved[i] where kept, else the default at i. A middle removal shifted the indices and
+-- held; a removed last keyword was refilled. Rebuild that list, then store the built-in
+-- keywords missing from it as removals and the rest as additions. Exact for saves made
+-- against the current built-in array (unchanged since before 3.5.0).
+local function MigrateGossipBlacklist(profile)
+    local gossip = type(profile) == "table" and profile.gossip
+    local old = type(gossip) == "table" and gossip.blacklist
+    if type(old) ~= "table" then return end
+    local defaults = JustQuest.Constants.GOSSIP_BLACKLIST_DEFAULTS or {}
+    local last = #defaults
+    for index in pairs(old) do
+        if type(index) == "number" and index > last then last = index end
+    end
+    local had = {}
+    for i = 1, last do
+        local keyword = old[i]
+        if keyword == nil then keyword = defaults[i] end
+        if type(keyword) == "string" and keyword ~= "" then had[keyword:lower()] = true end
+    end
+    local added, removed = {}, {}
+    for keyword, on in pairs(gossip.blacklistAdded or {}) do added[keyword] = on end
+    for keyword, on in pairs(gossip.blacklistRemoved or {}) do removed[keyword] = on end
+    for keyword in pairs(had) do
+        if not IsDefaultGossipKeyword(keyword) then added[keyword] = true end
+    end
+    for _, keyword in ipairs(defaults) do
+        if not had[keyword] then removed[keyword] = true end
+    end
+    gossip.blacklistAdded = added
+    gossip.blacklistRemoved = removed
+    gossip.blacklist = nil
 end
 
 -- ============================================================
@@ -496,9 +556,12 @@ function Config.ProbeWindows()
     print("|cff00ccff========== JustQuest window probe ==========|r")
 
     -- Our own state first. A window that "did nothing" is usually a toggle that is off, and
-    -- reading that off the dump beats inferring it from what didn't happen.
+    -- reading that off the dump beats inferring it from what didn't happen. Auto-climb only
+    -- matters while the Torghast layer picker is up, and Torghast doesn't exist on Forever.
     local delveMod = JustQuest.Core.GetModule("DelveEngine")
-    if delveMod and delveMod.GetEntranceState then
+    local picker = _G.TorghastLevelPickerFrame
+    if not JustQuest.Constants.IS_FOREVER and picker and probeCall(picker.IsShown, picker)
+       and delveMod and delveMod.GetEntranceState then
         local s = delveMod.GetEntranceState()
         print(("|cffffcc00JustQuest:|r autoClimb=%s"):format(probeBool(s.autoClimb)))
         if not s.autoClimb then
@@ -568,27 +631,27 @@ function Config.InspectCurrentFrame()
     print("|cffffcc00Visible Frames:|r")
     local frameCount = 0
     if QuestFrame and QuestFrame:IsShown() then 
-        print("  ✓ QuestFrame")
+        print("  - QuestFrame")
         frameCount = frameCount + 1
     end
     if QuestFrameGreetingPanel and QuestFrameGreetingPanel:IsShown() then 
-        print("  ✓ QuestFrameGreetingPanel")
+        print("  - QuestFrameGreetingPanel")
         frameCount = frameCount + 1
     end
     if QuestFrameDetailPanel and QuestFrameDetailPanel:IsShown() then 
-        print("  ✓ QuestFrameDetailPanel")
+        print("  - QuestFrameDetailPanel")
         frameCount = frameCount + 1
     end
     if QuestFrameProgressPanel and QuestFrameProgressPanel:IsShown() then 
-        print("  ✓ QuestFrameProgressPanel")
+        print("  - QuestFrameProgressPanel")
         frameCount = frameCount + 1
     end
     if QuestFrameRewardPanel and QuestFrameRewardPanel:IsShown() then 
-        print("  ✓ QuestFrameRewardPanel")
+        print("  - QuestFrameRewardPanel")
         frameCount = frameCount + 1
     end
     if GossipFrame and GossipFrame:IsShown() then 
-        print("  ✓ GossipFrame")
+        print("  - GossipFrame")
         frameCount = frameCount + 1
     end
     if frameCount == 0 then
@@ -604,12 +667,17 @@ function Config.InspectCurrentFrame()
         local activeQuests = safeCall(C_GossipInfo.GetActiveQuests) or {}
         print("|cffffcc00Quests:|r Available=" .. #availQuests .. ", Active=" .. #activeQuests)
         
+        local function QuestIDTag(quest)
+            return quest.questID and (" |cff888888(ID " .. quest.questID .. ")|r") or ""
+        end
+
         if #availQuests > 0 then
             print("  Available Quests:")
             for i, quest in ipairs(availQuests) do
                 local trivial = quest.isTrivial and " |cff888888(trivial)|r" or ""
                 local important = quest.isImportant and " |cffffaa00(!)|r" or ""
-                print("    " .. i .. ". " .. (quest.title or "Unknown") .. trivial .. important)
+                local id = QuestIDTag(quest)
+                print("    " .. i .. ". " .. (quest.title or "Unknown") .. id .. trivial .. important)
             end
         end
         
@@ -617,7 +685,8 @@ function Config.InspectCurrentFrame()
             print("  Active Quests:")
             for i, quest in ipairs(activeQuests) do
                 local complete = quest.isComplete and " |cff00ff00(complete)|r" or " |cffff6666(incomplete)|r"
-                print("    " .. i .. ". " .. (quest.title or "Unknown") .. complete)
+                local id = QuestIDTag(quest)
+                print("    " .. i .. ". " .. (quest.title or "Unknown") .. id .. complete)
             end
         end
         
@@ -641,10 +710,12 @@ function Config.InspectCurrentFrame()
             end
 
             for i, option in ipairs(options) do
-                local available = safetyEngine and safetyEngine.OptionIsAvailable(option) or true
+                -- Not `a and b or true`: that reads true even when the option is unavailable.
+                local available = true
+                if safetyEngine then available = safetyEngine.OptionIsAvailable(option) end
                 local isBlacklisted = safetyEngine and safetyEngine.IsBlacklisted(option) or false
 
-                local status = available and "|cff00ff00✓|r" or "|cffff6666✗|r"
+                local status = available and "|cff00ff00[ok]|r" or "|cff888888[unavailable]|r"
                 local flags = ""
                 if isBlacklisted then flags = flags .. " |cffff0000[BLACKLISTED]|r" end
 
@@ -676,7 +747,11 @@ function Config.InspectCurrentFrame()
         print("|cffffcc00Quest Details:|r")
         local title = safeCall(GetTitleText)
         print("  Title: " .. (title or "Unknown"))
-        
+        local questID = GetQuestID and safeCall(GetQuestID)
+        if questID and questID ~= 0 then
+            print("  Quest ID: " .. questID)
+        end
+
         local objectives = safeCall(GetObjectiveText)
         if objectives and objectives ~= "" then
             print("  Objectives: " .. objectives:sub(1, 60) .. (objectives:len() > 60 and "..." or ""))
@@ -720,8 +795,8 @@ function Config.InspectCurrentFrame()
     if services then
         local canAutomate = services.CanAutomate and services.CanAutomate() or false
         local contextAllowed = services.IsAutomationContextAllowed and services.IsAutomationContextAllowed() or false
-        print("  Can Automate: " .. (canAutomate and "|cff00ff00✓|r" or "|cffff6666✗|r"))
-        print("  Context: " .. (contextAllowed and "|cff00ff00✓|r" or "|cffff6666✗|r (invalid frame)"))
+        print("  Can Automate: " .. (canAutomate and "|cff00ff00yes|r" or "|cffff6666no|r"))
+        print("  Context: " .. (contextAllowed and "|cff00ff00yes|r" or "|cffff6666no|r (invalid frame)"))
         if services.GetActiveInteractions then
             local open = services.GetActiveInteractions()
             print("  NPC interactions: " .. (#open > 0 and table.concat(open, ", ") or "none"))
@@ -756,46 +831,52 @@ local function HandleSlashCommand(msg)
     local cmd, rest = strsplit(" ", msg, 2)
     cmd = cmd and cmd:lower() or ""
 
-    -- Match JustAC behavior: no argument opens options panel
+    -- No argument opens the options panel
     if cmd == "" then
         Config.ShowConfig()
         return
     end
 
     if cmd == "help" then
+        local forever = JustQuest.Constants.IS_FOREVER
+        local function line(command, text) print("  |cff00ff00" .. command .. "|r - " .. text) end
         print("|cff00ccff========== JustQuest ==========|r")
+        if rest and rest:lower():match("^%s*more") then
+            print("|cffffcc00Troubleshooting:|r")
+            line("/jq debug [on||off]", "Toggle detailed debug lines in chat")
+            line("/jq inspect", "Inspect current NPC/quest frame")
+            line("/jq probe", "Dump any window on screen (portals, popups, pickers)")
+            if not forever then
+                line("/jq torghast probe", "Dump the next power window (selects nothing)")
+                line("/jq torghast frame", "Dump the player-choice frame widgets now")
+            end
+            print("|cff00ccff" .. string.rep("=", 30) .. "|r")
+            return
+        end
         print("|cffffcc00Commands:|r")
-        print("  |cff00ff00/jq|r - Open options panel")
-        print("  |cff00ff00/jq help|r - Show this help")
-        print("  |cff00ff00/jq toggle|r - Enable/disable addon")
-        print("  |cff00ff00/jq config|r - Open settings panel")
-        print("  |cff00ff00/jq status|r - Show current status")
-        print("  |cff00ff00/jq debug [on|off]|r - Toggle debug logging")
-        print("  |cff00ff00/jq gear [on|off]|r - Auto-swap gear on spec change")
-        print("  |cff00ff00/jq gear smart|full|r - Swap weapons/trinkets/rings, or all gear")
-        print("")
-        print("|cffffcc00Instances:|r")
-        print("  |cff00ff00/jq delve [on|off|check]|r - Auto-take delve powers")
-        print("  |cff00ff00/jq torghast [on|off|check]|r - Auto-select anima powers")
-        print("  |cff00ff00/jq torghast normal|farming|r - Pick for clearing, or for speed")
-        print("  |cff00ff00/jq torghast probe|r - Dump the next power window (selects nothing)")
-        print("  |cff00ff00/jq torghast frame|r - Dump the player-choice frame widgets now")
+        line("/jq or /jq config", "Open settings")
+        line("/jq help", "Show this help (|cff00ff00/jq help more|r for troubleshooting)")
+        line("/jq toggle", "Enable/disable addon")
+        line("/jq status", "Show current status")
+        line("/jq fast", "Toggle Fast Mode (tighter timing, hides quest/gossip frames)")
+        line("/jql", "Leave instance/party")
+        if not forever then
+            print("")
+            print("|cffffcc00Instances:|r")
+            line("/jq delve [on||off||check]", "Auto-take delve powers")
+            line("/jq torghast [on||off||check]", "Auto-select anima powers")
+            line("/jq torghast normal||farming", "Pick for clearing, or for speed")
+            line("/jq torghast climb", "Toggle starting the climb at your highest unlocked layer")
+        end
         print("")
         print("|cffffcc00Container Management:|r")
-        print("  |cff00ff00Shift-Click|r in config UI - Add container to whitelist (easiest!)")
-        print("  |cff00ff00/jq container add <itemID>|r - Add to whitelist")
-        print("  |cff00ff00/jq container remove <itemID>|r - Remove from whitelist")
-        print("  |cff00ff00/jq container block <itemID>|r - Add to blacklist")
-        print("  |cff00ff00/jq container unblock <itemID>|r - Remove from blacklist")
-        print("  |cff00ff00/jq container list|r - Show your custom lists")
-        print("")
-        print("|cff888888Utility:|r")
-        print("  |cff00ff00/jq inspect|r - Inspect current NPC/quest frame")
-        print("  |cff00ff00/jq probe|r - Dump any window on screen (portals, popups, pickers)")
-        print("  |cff00ff00/jql|r - Leave instance/party")
-        print("")
-        print("|cffffaa00Tip:|r Open config UI (|cff00ff00/jq config|r), click 'Add Item ID', then Shift-Click containers!")
-        print("|cff888888Use /jq config for detailed settings|r")
+        print("  Easiest: in the settings, click an Add box, then |cff00ff00Shift-Click|r a container in your bags")
+        line("/jq container add <item or ID>", "Add to whitelist")
+        line("/jq container remove <item or ID>", "Remove from whitelist")
+        line("/jq container block <item or ID>", "Add to blacklist")
+        line("/jq container unblock <item or ID>", "Remove from blacklist")
+        line("/jq container list", "Show your custom lists")
+        print("|cff888888Short forms: /jq c" .. (forever and "" or ", /jq d, /jq tg") .. "|r")
         print("|cff00ccff" .. string.rep("=", 30) .. "|r")
         return
     end
@@ -804,7 +885,13 @@ local function HandleSlashCommand(msg)
     if cmd == "toggle" then
         local current = Config.Get(nil, "enabled")
         Config.Set(nil, "enabled", not current)
-        print("|cff00ccffJustQuest:|r " .. (not current and "|cff00ff00Enabled|r" or "|cffff6666Disabled|r"))
+        if not current then
+            print("|cff00ccffJustQuest:|r |cff00ff00ON|r - automation resumed.")
+        else
+            print("|cff00ccffJustQuest:|r |cffff6666OFF|r - all automation paused (quests, gossip, containers"
+                .. (JustQuest.Constants.IS_FOREVER and "" or ", delves")
+                .. "). Type /jq toggle to turn it back on.")
+        end
         return
     end
     
@@ -830,7 +917,7 @@ local function HandleSlashCommand(msg)
         local services = JustQuest.Core.GetModule("Services")
         if services then
             local canAutomate = services.CanAutomate and services.CanAutomate() or false
-            print("  Can Automate: " .. (canAutomate and "|cff00ff00✓|r" or "|cffff6666✗|r"))
+            print("  Can Automate: " .. (canAutomate and "|cff00ff00yes|r" or "|cffff6666no|r"))
         end
         
         print("|cff00ccff" .. string.rep("=", 38) .. "|r")
@@ -854,26 +941,25 @@ local function HandleSlashCommand(msg)
     
     -- Debug toggle
     if cmd == "debug" then
-        if not rest or rest == "" then
-            local current = Config.Get(nil, "debugMode")
-            local newValue = not current
-            Config.Set(nil, "debugMode", newValue)
-            print("|cff00ccffJustQuest:|r Debug logging " .. (newValue and "|cff00ff00enabled|r" or "|cffff6666disabled|r"))
-            return
-        end
-
-        if rest then
-            local mode = rest:lower()
-            if mode == "on" or mode == "1" or mode == "true" or mode == "enable" then
-                Config.Set(nil, "debugMode", true)
-                print("|cff00ccffJustQuest:|r Debug logging |cff00ff00enabled|r")
-                print("|cff888888Debug messages will appear in chat|r")
-            elseif mode == "off" or mode == "0" or mode == "false" or mode == "disable" then
-                Config.Set(nil, "debugMode", false)
-                print("|cff00ccffJustQuest:|r Debug logging |cffff6666disabled|r")
+        -- One message for every way in, so the bare toggle also says the setting is saved.
+        local function setDebug(on)
+            Config.Set(nil, "debugMode", on)
+            if on then
+                print("|cff00ccffJustQuest:|r Debug logging |cff00ff00enabled|r - detailed lines will appear in chat,"
+                    .. " and this stays on across sessions until you type /jq debug off.")
             else
-                print("|cffff6666Usage:|r /jq debug <on|off>")
+                print("|cff00ccffJustQuest:|r Debug logging |cffff6666disabled|r.")
             end
+        end
+        local mode = rest and rest:lower() or ""
+        if mode == "" then
+            setDebug(not Config.Get(nil, "debugMode"))
+        elseif mode == "on" or mode == "1" or mode == "true" or mode == "enable" then
+            setDebug(true)
+        elseif mode == "off" or mode == "0" or mode == "false" or mode == "disable" then
+            setDebug(false)
+        else
+            print("|cffff6666Usage:|r /jq debug <on|off>")
         end
         return
     end
@@ -886,47 +972,8 @@ local function HandleSlashCommand(msg)
         return
     end
 
-    -- Gear Advisor (Pawn-powered upgrade recommendations)
-    if cmd == "gear" or cmd == "g" then
-        local sub = (rest and strsplit(" ", rest):lower()) or ""
-        if sub == "check" or sub == "debug" then
-            local advisor = JustQuest.Core.GetModule("GearAdvisor")
-            if advisor and advisor.Diagnose then
-                advisor.Diagnose()
-            else
-                print("|cff00ccffJustQuest:|r Gear Advisor not loaded.")
-            end
-        elseif sub == "clear" then
-            Config.Set("gearSwap", "ignoreItems", {})
-            print("|cff00ccffJustQuest:|r Gear Advisor never-recommend list cleared.")
-            local advisor = JustQuest.Core.GetModule("GearAdvisor")
-            if advisor and advisor.RescanNow then advisor.RescanNow() end
-        elseif sub == "stats" then
-            local cw = JustQuest.Core.GetModule("ClassWeights")
-            if cw then cw.DumpEquipped() end
-        elseif sub == "role" then
-            local cw = JustQuest.Core.GetModule("ClassWeights")
-            local want = rest and select(2, strsplit(" ", rest))
-            if cw and want and want ~= "" then
-                if cw.SetRole(want:lower()) then
-                    print("|cff00ccffJustQuest:|r Gear role: " .. cw.RoleLabel(cw.GetRole()))
-                else
-                    print("|cffff6666JustQuest:|r Not a role for this class. Choose: " .. table.concat(cw.GetRoles(), ", "))
-                end
-            elseif cw then
-                print("|cff00ccffJustQuest:|r Gear role: " .. cw.RoleLabel(cw.GetRole())
-                    .. "  (choose: " .. table.concat(cw.GetRoles(), ", ") .. ")")
-            end
-        elseif sub == "on" or sub == "off" then
-            Config.Set("gearSwap", "advisorEnabled", sub == "on")
-            print("|cff00ccffJustQuest:|r Gear Advisor " .. (sub == "on" and "|cff00ff00ON|r" or "|cffff6666OFF|r"))
-        elseif sub == "" then
-            local cur = Config.Get("gearSwap", "advisorEnabled")
-            Config.Set("gearSwap", "advisorEnabled", not cur)
-            print("|cff00ccffJustQuest:|r Gear Advisor " .. (not cur and "|cff00ff00ON|r" or "|cffff6666OFF|r"))
-        else
-            print("|cffff6666Usage:|r /jq gear [on|off|check|clear|stats|role <role>]")
-        end
+    if (cmd == "delve" or cmd == "d" or cmd == "torghast" or cmd == "tg") and JustQuest.Constants.IS_FOREVER then
+        print("|cff00ccffJustQuest:|r Delves and Torghast aren't in WoW Forever, so there's nothing to set here.")
         return
     end
 
@@ -951,7 +998,7 @@ local function HandleSlashCommand(msg)
                   .. " (tier " .. tostring(Config.Get("delve", "preferredTier"))
                   .. ", go straight in: " .. tostring(Config.Get("delve", "autoEnter")) .. ")")
         else
-            print("|cffff6666Usage:|r /jq delve [on|off|check]")
+            print("|cffff6666Usage:|r /jq delve [on||off||check]")
         end
         return
     end
@@ -1033,7 +1080,7 @@ local function HandleSlashCommand(msg)
                 print("  no choice on screen — run this with a power window open to see its kit")
             end
         else
-            print("|cffff6666Usage:|r /jq torghast [on|off|normal|farming|climb|check|probe|frame]")
+            print("|cffff6666Usage:|r /jq torghast [on||off||normal||farming||climb||check||probe||frame]")
         end
         return
     end
@@ -1098,15 +1145,16 @@ local function HandleSlashCommand(msg)
             return
         end
         
-        if not itemIDStr then
-            print("|cffff6666Error:|r Missing item ID")
-            print("|cffffaa00Tip:|r Open config (|cff00ff00/jq config|r), then Shift-Click containers!")
+        if not itemIDStr or itemIDStr:match("^%s*$") then
+            print("|cffff6666Error:|r Name a container: shift-click it into chat after the command, or type its item ID.")
             return
         end
         
-        local itemID = tonumber(itemIDStr)
+        -- A shift-clicked link carries the ID inside it; a bare number is the ID itself.
+        local services = JustQuest.Core.GetModule("Services")
+        local itemID = services.GetItemIDFromLink(itemIDStr) or tonumber(itemIDStr:match("^%s*(%d+)%s*$"))
         if not itemID then
-            print("|cffff6666Error:|r Invalid item ID '" .. itemIDStr .. "' (must be a number)")
+            print("|cffff6666Error:|r Couldn't read an item from that. Shift-click the container into chat, or type its item ID.")
             return
         end
         
@@ -1201,6 +1249,13 @@ function Config.Initialize()
             if ok and res then
                 dbObj = res
                 database.profile = dbObj.profile or (defaultConfig.profile or {})
+                -- Drop the stray copy older versions saved next to AceDB's data
+                rawset(JustQuestDB, "profile", nil)
+                -- Quest sharing moved to JustShare, which saves its own; nothing reads these now.
+                local char = dbObj.char
+                if type(char) == "table" then
+                    char.shareOffered, char.shareIntroShown, char.shareWindowAt = nil, nil, nil
+                end
             end
         end
     end
@@ -1218,29 +1273,50 @@ function Config.Initialize()
     debugMode = database.profile.debugMode or false
     -- Mirror into a lightweight global for early debug checks
     JustQuest._debugMode = debugMode and true or false
-
-    -- Ensure global SavedVariables references the live profile
-    if not JustQuestDB then 
-        JustQuestDB = {} 
+    -- Debug is saved, so it carries into new sessions unnoticed. Initialize runs at
+    -- ADDON_LOADED, before chat is ready, hence the delay.
+    if debugMode and C_Timer and C_Timer.After then
+        C_Timer.After(2, function()
+            print("|cff00ccffJustQuest:|r Debug logging is still on from your last session. Type /jq debug off"
+                .. " (or untick Options > Advanced > Debug Mode) to stop the extra chat lines.")
+        end)
     end
-    JustQuestDB.profile = database.profile
+
+    -- Without AceDB, the global SavedVariables must reference the live profile
+    if not dbObj then
+        if not JustQuestDB then
+            JustQuestDB = {}
+        end
+        JustQuestDB.profile = database.profile
+    end
 
     if dbObj and dbObj.RegisterCallback then
-        dbObj:RegisterCallback("OnProfileChanged", function()
+        -- Several modules keep their own copy of settings (the gossip list sets, the container
+        -- cache, event registration, the debug flag) refreshed only by Config.Set. A profile
+        -- switch, reset or copy swaps the values underneath them, so refresh every one here.
+        local function OnProfileSwapped()
             database.profile = dbObj.profile or database.profile
+            MigrateGossipBlacklist(database.profile)
             debugMode = database.profile.debugMode or false
             JustQuest._debugMode = debugMode and true or false
+            local services = JustQuest.Core.GetModule("Services")
+            if services and services.SetDebugMode then services.SetDebugMode(debugMode) end
+            local safetyEngine = JustQuest.Core.GetModule("SafetyEngine")
+            if safetyEngine and safetyEngine.RebuildLists then safetyEngine.RebuildLists() end
+            local containerEngine = JustQuest.Core.GetModule("ContainerEngine")
+            if containerEngine and containerEngine.RefreshConfigCache then containerEngine.RefreshConfigCache() end
+            JustQuest.Core.SetupEvents()
             Debug("Profile changed via AceDB")
-        end)
+        end
+        dbObj:RegisterCallback("OnProfileChanged", OnProfileSwapped)
+        dbObj:RegisterCallback("OnProfileReset", OnProfileSwapped)
+        dbObj:RegisterCallback("OnProfileCopied", OnProfileSwapped)
     end
 
     -- Register logout handler
     local logoutFrame = CreateFrame("FRAME")
     logoutFrame:RegisterEvent("PLAYER_LOGOUT")
     logoutFrame:SetScript("OnEvent", function()
-        if JustQuestDB then
-            JustQuestDB.profile = database.profile
-        end
         Config.Save()
         logoutFrame:UnregisterEvent("PLAYER_LOGOUT")
     end)
@@ -1250,9 +1326,11 @@ function Config.Initialize()
         database.profile.gossip = {
             enabled = true,
             whitelist = {},
-            blacklist = defaultConfig.profile.gossip and defaultConfig.profile.gossip.blacklist or {}
+            blacklistAdded = {},
+            blacklistRemoved = {},
         }
     end
+    MigrateGossipBlacklist(database.profile)
     
     if not database.profile.quest then
         database.profile.quest = {
@@ -1269,7 +1347,7 @@ function Config.Initialize()
     
     if not database.profile.advanced then
         database.profile.advanced = defaultConfig.profile.advanced or {}
-	end
+    end
 end
 
 -- Expose the database object for ConfigUI module

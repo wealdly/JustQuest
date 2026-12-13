@@ -71,6 +71,9 @@ Commands like `/jq status`, `/jq inspect` that generate formatted reports:
 - **File:** `Core/Config.lua` (InspectFrame, ShowStatus functions)
 - **Reason:** These are intentional user-requested reports with custom formatting
 - **Pattern:** Color-coded sections with headers/dividers
+- **Gotcha:** chat text reads `|` as an escape (`|n` is a line break, `|c` a colour code), so a
+  literal bar in a usage line is written `||`: `[on||off||check]`. `Tests/UXConfig.lua` checks
+  the help and usage lines for a stray `|n` or `|c`.
 
 ### 2. Critical Fallbacks
 When Services module is unavailable (initialization failure):

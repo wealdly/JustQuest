@@ -1,9 +1,9 @@
--- Verifies the gossip traverse decision table in Engines/GossipEngine.lua — which branch runs,
+-- Verifies the gossip traverse decision table in Engines/GossipEngine.lua - which branch runs,
 -- and how many passes.
 --
 -- This exists because a real bug lived here: `concluded` (the conversation already dead-ended)
 -- diverted to the stand-down branch, whose own comment claimed "a pure vendor/trainer still
--- fires". It could not — that branch requires the WHOLE menu to be a single option, and a
+-- fires". It could not - that branch requires the WHOLE menu to be a single option, and a
 -- vendor beside two lines of flavor never is. Worse, it was self-reinforcing: probing the
 -- flavor dead-ends the conversation, which sets `concluded`, which then blocked the vendor on
 -- every later click at that target. Nothing failed loudly; the vendor just never opened.
@@ -23,7 +23,7 @@ end
 
 -- Grouped inside an instance: the chatter probe stands down there, because the lone
 -- non-service option on a dungeon or raid NPC is routinely the one that starts an encounter.
--- Both halves matter — solo legacy farming keeps the full traverse.
+-- Both halves matter - solo legacy farming keeps the full traverse.
 local function GroupedInstance(s)
     return (s.inInstance and s.inGroup) and true or false
 end
@@ -83,7 +83,7 @@ check("grouped in the open world still probes chatter",
 -- above it), so a gossip-buried quest inside a dungeon is still taken.
 
 -- === Stand-down still owns the cases it should ====================================
--- ForceGossip is the server saying "show the player" — never auto-advance past it.
+-- ForceGossip is the server saying "show the player" - never auto-advance past it.
 check("forced menu stands down", (Decide(with({ forceGossip = true }))), "standdown")
 check("forced menu never auto-selects even a lone service",
       StandDownFires({ availableCount = 1, firstIsService = true, forceGossip = true }), false)

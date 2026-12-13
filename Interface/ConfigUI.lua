@@ -3,12 +3,6 @@
 
 local ADDON_NAME, JustQuest = ...
 
--- Namespaced APIs first. The bare GetSpecialization / GetSpecializationInfo globals are only
--- compatibility shims (Blizzard_DeprecatedSpecialization), and that addon does NOT load on WoW
--- Forever ("AllowLoadGameType: classic, standard") — calling the bare name there throws.
-local GetSpecialization     = (C_SpecializationInfo and C_SpecializationInfo.GetSpecialization) or GetSpecialization
-local GetSpecializationInfo = (C_SpecializationInfo and C_SpecializationInfo.GetSpecializationInfo) or GetSpecializationInfo
-
 local ConfigUI = {}
 
 -- ============================================================
@@ -18,7 +12,7 @@ local ConfigUI = {}
 local ACR = LibStub and LibStub("AceConfigRegistry-3.0", true)
 local ACD = LibStub and LibStub("AceConfigDialog-3.0", true)
 
--- Shared palette (Core/Constants.lua) — one color per role across the whole panel.
+-- Shared palette (Core/Constants.lua) - one color per role across the whole panel.
 local COLORS = JustQuest.Constants.COLORS
 local EM, GOOD, WARN, DANGER, MUTED =
     COLORS.EMPHASIS, COLORS.GOOD, COLORS.WARNING, COLORS.DANGER, COLORS.MUTED
@@ -53,10 +47,17 @@ local function CreateAccessor(module, key)
     }
 end
 
--- Grey out Gear Advisor widgets unless the advisor is enabled (shared by all of them).
-local function advisorDisabled()
+-- The master switch gates every engine (and the cinematic skip), so the landing-page switches
+-- under it are greyed out while it is off instead of looking live.
+local function addonOff()
     local c = JustQuest.Core.GetModule("Config")
-    return not (c and c.Get("gearSwap", "advisorEnabled"))
+    return not (c and c.Get(nil, "enabled"))
+end
+
+-- Chat line with the JustQuest prefix.
+local function Info(msg)
+    local services = JustQuest.Core.GetModule("Services")
+    if services then services.Info(msg) end
 end
 
 -- ============================================================
@@ -72,6 +73,14 @@ local function CreateLandingOptions()
         type = "group",
         name = "JustQuest",
         args = {
+            offNotice = {
+                type = "description",
+                order = 0.5,
+                fontSize = "medium",
+                name = WARN .. "JustQuest is off - nothing is automated until you turn it back on "
+                    .. "(tick Enable JustQuest below, or type /jq toggle).|r",
+                hidden = function() return not addonOff() end,
+            },
             intro = {
                 type = "description",
                 order = 1,
@@ -80,20 +89,27 @@ local function CreateLandingOptions()
                     "• Accepts and turns in quests\n" ..
                     "• Advances gossip to reach quests (Aggressive Gossip, on by default)\n" ..
                     "• Stops for real decisions: money or coded options, blacklisted keywords, forced menus\n\n" ..
-                    "Each JustQuest category in the AddOns list covers one area of automation.",
+                    "Each JustQuest category in the AddOns list covers one area of automation. "
+                    .. "Gear upgrade advice and party quest sharing are in the separate JustGear and "
+                    .. "JustShare addons.",
             },
             coreSettings = {
                 type = "group",
                 name = "Main Controls",
                 inline = true,
                 order = 2,
+                -- AceConfigDialog inherits disabled from the group: every switch here greys out
+                -- with the master switch, which opts back out so it can turn JustQuest on again.
+                disabled = addonOff,
                 args = {
                     enabled = {
                         type = "toggle",
                         name = "Enable JustQuest",
-                        desc = "Master on/off switch.",
+                        desc = "Turns all JustQuest automation on or off. "
+                            .. "Your other settings are kept while it's off.",
                         width = "full",
                         order = 1,
+                        disabled = false,
                         get = CreateAccessor(nil, "enabled").get,
                         set = CreateAccessor(nil, "enabled").set,
                     },
@@ -118,7 +134,9 @@ local function CreateLandingOptions()
                     fastMode = {
                         type = "toggle",
                         name = "Fast Mode",
-                        desc = "Uses tighter timing and hides quest/gossip frames while automating.",
+                        desc = "Halves automation delays, skips the pause between steps, and hides quest and NPC "
+                            .. "windows while they're handled. NPC chat with nothing to click is closed for you. "
+                            .. "While on, the Timing Multiplier in Advanced is ignored.",
                         width = "full",
                         order = 3,
                         get = CreateAccessor(nil, "fastMode").get,
@@ -127,7 +145,10 @@ local function CreateLandingOptions()
                     skipCinematics = {
                         type = "toggle",
                         name = "Skip Cinematics",
-                        desc = "Skip quest cinematics and movies.",
+                        desc = "Skips every cinematic and movie as soon as it starts, including story you haven't "
+                            .. "seen yet, not just quest scenes. Scenes that put you in a vehicle, or that can't be "
+                            .. "cancelled, still play. Off: cinematics play normally and you can still skip them "
+                            .. "yourself.",
                         width = "full",
                         order = 4,
                         get = CreateAccessor(nil, "skipCinematics").get,
@@ -187,7 +208,7 @@ local function CreateInstanceOptions()
                 order = 1,
                 fontSize = "medium",
                 name = "Automation for instanced content, where a pop-up choice can be worth answering for you.\n\n" ..
-                       "Everywhere else in JustQuest a choice is always left to you. These are the exceptions you can opt into — and they stay off until you do.\n\n" ..
+                       "Everywhere else in JustQuest a choice is always left to you. These are the exceptions you can opt into - and they stay off until you do.\n\n" ..
                        WARN .. "Anything the game asks you to confirm, and any choice it marks as requiring a selection, is still always handed back.|r",
             },
 
@@ -218,7 +239,7 @@ local function CreateInstanceOptions()
                         type = "description",
                         order = 1,
                         fontSize = "medium",
-                        name = "A delve power is offered one at a time, it's always worth taking, and there's nothing to decide — so it can be answered without weighing anything.\n\n" ..
+                        name = "A delve power is offered one at a time, it's always worth taking, and there's nothing to decide - so it can be answered without weighing anything.\n\n" ..
                                WARN .. "The difficulty picker is otherwise left alone entirely: JustQuest never touches a tier unless you turn on Auto-Select Tier below.|r",
                     },
 
@@ -259,7 +280,7 @@ local function CreateInstanceOptions()
                             autoTier = {
                                 type = "toggle",
                                 name = "Auto-Select Tier",
-                                desc = "Pick your usual tier for you when the delve picker opens. Nothing is entered — you still press the button.",
+                                desc = "Pick your usual tier for you when the delve picker opens. Nothing is entered - you still press the button.",
                                 width = "full",
                                 order = 1,
                                 get = CreateAccessor("delve", "autoTier").get,
@@ -289,7 +310,7 @@ local function CreateInstanceOptions()
                         type = "description",
                         order = 1,
                         fontSize = "medium",
-                        name = "Anima powers are a real choice, but a repetitive one with a knowable answer — so JustQuest can answer it from a curated list of which powers are worth taking and which are traps.\n\n" ..
+                        name = "Anima powers are a real choice, but a repetitive one with a knowable answer - so JustQuest can answer it from a curated list of which powers are worth taking and which are traps.\n\n" ..
                                WARN .. "When nothing on offer is worth taking, the choice goes back to you rather than defaulting to whatever came first.|r",
                     },
 
@@ -303,7 +324,7 @@ local function CreateInstanceOptions()
                                 type = "toggle",
                                 name = "Auto-Select Powers",
                                 desc = "Score the powers on offer and take the best one.\n\n" ..
-                                       "Powers known to strand or kill you — movement restrictions, health drains — are never taken, whatever else is on offer.",
+                                       "Powers known to strand or kill you - movement restrictions, health drains - are never taken, whatever else is on offer.",
                                 width = "full",
                                 order = 1,
                                 get = CreateAccessor("torghast", "autoSelectPower").get,
@@ -363,300 +384,12 @@ local function CreateInstanceOptions()
                                 set = CreateAccessor("torghast", "autoClimb").set,
                             },
                             -- NOTE: there is deliberately no "accept the prompt" toggle. The
-                            -- ready prompt runs AcceptProposal(), a protected function — an
+                            -- ready prompt runs AcceptProposal(), a protected function - an
                             -- addon clicking it produces "Interface action failed because of an
                             -- AddOn" and nothing else. Blizzard protects it precisely so queue
                             -- pops cannot be auto-accepted. Selecting the layer is as far as
                             -- automation can go.
                         },
-                    },
-                },
-            },
-        },
-    }
-end
-
-local function CreateGearOptions()
-    return {
-        type = "group",
-        name = "Gear",
-        order = 3,
-        args = {
-            intro = {
-                type = "description",
-                order = 1,
-                fontSize = "medium",
-                name = "Scores the gear in your bags and, when it finds an upgrade for your current spec, prompts you to equip it — one at a time, with " .. GOOD .. "Equip|r / " .. DANGER .. "Never|r. " ..
-                       "Turn on Auto-Equip to skip the prompt and just equip.\n\n" ..
-                       (JustQuest.Constants.IS_FOREVER
-                           and "Upgrades use estimated class/role stat scores by default. Select a Pawn scale below to use its weights instead. "
-                               .. "Score percentages are not DPS or survival gains; unmodeled effects are kept for manual review.\n\n"
-                           or "Pawn does the scoring when it's installed with a scale for the spec you're playing. Without it, upgrades are judged on item level and the prompt says so.\n\n") ..
-                       WARN .. "Trinkets aren't scored.|r",
-            },
-
-            settings = {
-                type = "group",
-                name = "Advisor",
-                inline = true,
-                order = 2,
-                args = {
-                    advisorEnabled = {
-                        type = "toggle",
-                        name = "Recommend Upgrades",
-                        desc = "Scan your bags and prompt you to equip gear upgrades for your current spec.",
-                        width = "full",
-                        order = 1,
-                        get = CreateAccessor("gearSwap", "advisorEnabled").get,
-                        set = CreateAccessor("gearSwap", "advisorEnabled").set,
-                    },
-                    -- WoW Forever only: the game reports one spec per class, always "damage", so
-                    -- the role that decides which stats count comes from the player. Per character.
-                    role = {
-                        type = "select",
-                        name = "Role (this character)",
-                        desc = "Which stats count when JustQuest class/role weights are selected. Hybrids pick melee or caster damage — "
-                            .. "an Enhancement and an Elemental shaman want opposite gear. "
-                            .. "Type /jq gear stats to see how your equipped gear scores.",
-                        order = 1.5,
-                        hidden = not JustQuest.Constants.IS_FOREVER,
-                        disabled = advisorDisabled,
-                        values = function()
-                            local cw = JustQuest.Core.GetModule("ClassWeights")
-                            local out = {}
-                            for _, r in ipairs(cw and cw.GetRoles() or {}) do out[r] = cw.RoleLabel(r) end
-                            return out
-                        end,
-                        get = function()
-                            local cw = JustQuest.Core.GetModule("ClassWeights")
-                            return cw and cw.GetRole()
-                        end,
-                        set = function(_, value)
-                            local cw = JustQuest.Core.GetModule("ClassWeights")
-                            if cw then cw.SetRole(value) end
-                        end,
-                    },
-                    foreverPawnScale = {
-                        type = "select",
-                        name = "Pawn Scale (WoW Forever)",
-                        desc = "Choose which visible Pawn scale JustQuest uses for gear recommendations and quest reward comparisons. "
-                            .. "Pawn's Forever scales may represent individual talent trees; select the one that matches your build. "
-                            .. "Armor-only pieces compared with armor-only gear (or an empty slot) use built-in armor scoring. "
-                            .. "Choose JustQuest class/role weights to use JustQuest's built-in scoring instead.",
-                        order = 1.75,
-                        hidden = not JustQuest.Constants.IS_FOREVER,
-                        values = function()
-                            local ps = JustQuest.Core.GetModule("PawnScoring")
-                            return ps and ps.GetForeverScaleOptions() or {
-                                __justquest__ = "JustQuest class/role weights",
-                            }
-                        end,
-                        get = function()
-                            local ps = JustQuest.Core.GetModule("PawnScoring")
-                            return (ps and ps.GetConfiguredForeverScale()) or "__justquest__"
-                        end,
-                        set = function(_, value)
-                            local ps = JustQuest.Core.GetModule("PawnScoring")
-                            if ps then ps.SetForeverScale(value) end
-                        end,
-                    },
-                    autoEquip = {
-                        type = "toggle",
-                        name = "Auto-Equip",
-                        desc = "Skip the prompt: equip recommended upgrades automatically — as you loot, and the best gear for a spec when you switch to it (out of combat). " ..
-                               "Bind-on-equip items are never auto-equipped, so nothing binds by surprise.",
-                        width = "full",
-                        order = 2,
-                        disabled = advisorDisabled,
-                        get = CreateAccessor("gearSwap", "autoEquip").get,
-                        set = CreateAccessor("gearSwap", "autoEquip").set,
-                    },
-                    announce = {
-                        type = "toggle",
-                        name = "On-Screen Prompts & Sound",
-                        desc = "Show the pop-up prompt (with a sound). Off = chat only, and the config panel below.",
-                        width = "full",
-                        order = 3,
-                        disabled = advisorDisabled,
-                        get = CreateAccessor("gearSwap", "announce").get,
-                        set = CreateAccessor("gearSwap", "announce").set,
-                    },
-                    minUpgradePct = {
-                        type = "range",
-                        name = "Minimum Upgrade",
-                        desc = "Ignore upgrades smaller than this, to avoid noise from tiny gains. "
-                            .. "On Forever this is an estimated score percentage, not a performance gain. Smaller positive gains are still protected from selling.",
-                        min = 1, max = 25, step = 1,
-                        order = 4,
-                        disabled = advisorDisabled,
-                        get = CreateAccessor("gearSwap", "minUpgradePct").get,
-                        set = CreateAccessor("gearSwap", "minUpgradePct").set,
-                    },
-                    respectEquipmentSets = {
-                        type = "toggle",
-                        name = "Respect Equipment Sets",
-                        desc = "Leave gear alone if it belongs to one of your saved equipment sets.\n\n" ..
-                               "A speed or utility set is worn for what it does, not its item level, so " ..
-                               "suggesting a higher-item-level replacement every time one drops is just noise. " ..
-                               "Only the slots filled by set gear are held back — everything else is still offered.\n\n" ..
-                               WARN .. "Turn this off if you keep your everyday gear saved as a set.|r",
-                        width = "full",
-                        order = 5,
-                        disabled = advisorDisabled,
-                        get = CreateAccessor("gearSwap", "respectEquipmentSets").get,
-                        set = CreateAccessor("gearSwap", "respectEquipmentSets").set,
-                    },
-                    protectProfessionGear = {
-                        type = "toggle",
-                        name = "Protect Profession Gear",
-                        desc = "Never suggest replacing an equipped fishing pole or profession tool.\n\n" ..
-                               "These sit in ordinary equipment slots, so to a stat-based score they just " ..
-                               "look like weak gear — and get suggested away right before you want them.",
-                        width = "full",
-                        order = 6,
-                        disabled = advisorDisabled,
-                        get = CreateAccessor("gearSwap", "protectProfessionGear").get,
-                        set = CreateAccessor("gearSwap", "protectProfessionGear").set,
-                    },
-                    weightItemLevel = {
-                        type = "toggle",
-                        name = "Weight Item Level (Pawn)",
-                        hidden = JustQuest.Constants.IS_FOREVER,  -- no Pawn there
-                        desc = "Adds Item Level to Pawn as a weightable stat, so a big item-level jump counts even when secondary stats are flat. " ..
-                               "After enabling, give it a weight in your Pawn scale (e.g. ItemLevel=5) or in Pawn's stat list under \"JustQuest\".\n\n" ..
-                               WARN .. "Affects all Pawn scoring — tooltips, reward picks, and the advisor — and modifies Pawn globally.|r",
-                        width = "full",
-                        order = 7,
-                        get = CreateAccessor("gearSwap", "weightItemLevel").get,
-                        set = CreateAccessor("gearSwap", "weightItemLevel").set,
-                    },
-                },
-            },
-
-            recommendations = {
-                type = "group",
-                name = "Recommendations",
-                inline = true,
-                order = 3,
-                hidden = advisorDisabled,
-                args = {
-                    recsList = {
-                        type = "description",
-                        order = 1,
-                        fontSize = "medium",
-                        name = function()
-                            local advisor = JustQuest.Core.GetModule("GearAdvisor")
-                            local ps = JustQuest.Core.GetModule("PawnScoring")
-                            -- No Pawn is not "no advisor": it scores by item level then, so the
-                            -- list shows either way. (This used to stop here, which left the list
-                            -- permanently empty wherever Pawn isn't installed — all of Forever.)
-                            local recs = advisor and advisor.GetRecommendations() or {}
-                            local count = 0
-                            for _ in pairs(recs) do count = count + 1 end
-                            if count == 0 then
-                                if JustQuest.Constants.IS_FOREVER then
-                                    return MUTED .. "No confirmed stat-score upgrades. Unmodeled items are kept for review; /jq gear check explains each verdict.|r"
-                                end
-                                -- Active spec, matching what the advisor actually scores
-                                -- with — not the loot spec, or this reports "no scale" for
-                                -- a spec the advisor never consulted.
-                                if not JustQuest.Constants.IS_FOREVER and PawnGetItemData ~= nil and ps and ps.HasScaleForSpec
-                                   and not ps.HasScaleForSpec(GetSpecialization()) then
-                                    return WARN .. "No active Pawn scale for this spec — set one up in Pawn (usually automatic). Run |r" .. EM .. "/jq gear check|r" .. WARN .. " for details.|r"
-                                end
-                                return MUTED .. "No upgrades in your bags right now.|r"
-                            end
-                            local s = string.format(EM .. "%d upgrade%s available:|r\n", count, count == 1 and "" or "s")
-                            for _, rec in pairs(recs) do
-                                local scoring = rec.byClassStats and JustQuest.Core.GetModule("GearScoring")
-                                local pctStr = scoring and scoring.FormatUpgrade(rec.pct, rec.baselineScore)
-                                    or (ps and ps.FormatUpgrade(rec.pct)) or "upgrade"
-                                -- No "replaces" for an empty slot (Pawn's no-baseline sentinel %).
-                                local replaces = (rec.existingLink and rec.pct and (rec.byClassStats or rec.pct < 99))
-                                    and ("  " .. MUTED .. "replaces " .. rec.existingLink .. "|r") or ""
-                                local boe = rec.bound and "" or ("  " .. WARN .. "(BoE — equip by hand)|r")
-                                s = s .. "• " .. (rec.link or "?") .. "  " .. GOOD .. pctStr .. "|r" .. replaces .. boe .. "\n"
-                            end
-                            return s
-                        end,
-                    },
-                    equipUpgrades = {
-                        type = "execute",
-                        name = "Equip All",
-                        desc = "Equip every recommended upgrade now (out of combat). Bind-on-equip items will prompt for confirmation.",
-                        order = 2,
-                        func = function()
-                            local advisor = JustQuest.Core.GetModule("GearAdvisor")
-                            if advisor and advisor.EquipAll then advisor.EquipAll(true) end
-                        end,
-                    },
-                    rescan = {
-                        type = "execute",
-                        name = "Rescan Bags",
-                        desc = "Scan your bags for upgrades again now.",
-                        order = 3,
-                        func = function()
-                            local advisor = JustQuest.Core.GetModule("GearAdvisor")
-                            if advisor and advisor.RescanNow then advisor.RescanNow() end
-                        end,
-                    },
-                    dismissAll = {
-                        type = "execute",
-                        name = "Dismiss All",
-                        desc = "Ignore the current suggestions until you reload.",
-                        order = 4,
-                        func = function()
-                            local advisor = JustQuest.Core.GetModule("GearAdvisor")
-                            if advisor and advisor.DismissAll then advisor.DismissAll() end
-                        end,
-                    },
-                },
-            },
-
-            neverList = {
-                type = "group",
-                name = "Never-Recommend List",
-                inline = true,
-                order = 4,
-                args = {
-                    ignoredList = {
-                        type = "description",
-                        order = 1,
-                        fontSize = "small",
-                        name = function()
-                            local config = JustQuest.Core.GetModule("Config")
-                            local list = config and config.Get("gearSwap", "ignoreItems") or {}
-                            local names, n = {}, 0
-                            for _, v in pairs(list) do
-                                n = n + 1
-                                if type(v) == "string" then names[#names + 1] = v end
-                            end
-                            if n == 0 then
-                                return MUTED .. "Items you choose \"Never\" on appear here.|r"
-                            end
-                            if #names > 0 then
-                                return MUTED .. "Never recommending: " .. table.concat(names, ", ") .. "|r"
-                            end
-                            return MUTED .. "Never recommending " .. n .. " item(s).|r"
-                        end,
-                    },
-                    clearIgnored = {
-                        type = "execute",
-                        name = "Clear Never List",
-                        desc = "Start recommending items you marked \"Never\" again.",
-                        order = 2,
-                        disabled = function()
-                            local config = JustQuest.Core.GetModule("Config")
-                            local list = config and config.Get("gearSwap", "ignoreItems") or {}
-                            return next(list) == nil
-                        end,
-                        func = function()
-                            local config = JustQuest.Core.GetModule("Config")
-                            if config then config.Set("gearSwap", "ignoreItems", {}) end
-                            local advisor = JustQuest.Core.GetModule("GearAdvisor")
-                            if advisor and advisor.RescanNow then advisor.RescanNow() end
-                            if ACR then ACR:NotifyChange("JustQuest") end
-                        end,
                     },
                 },
             },
@@ -676,9 +409,10 @@ local function CreateQuestOptions()
                 fontSize = "medium",
                 name = "Which quests are accepted for you, and how their rewards are chosen.",
             },
+            -- Three groups, so the quest-starter and party switches aren't lost among the accept filters.
             questTypes = {
                 type = "group",
-                name = "Quest Types",
+                name = "Which Quests to Accept",
                 inline = true,
                 order = 2,
                 args = {
@@ -686,7 +420,8 @@ local function CreateQuestOptions()
                         type = "toggle",
                         name = "Accept PvP Quests",
                         desc = "Accept PvP and War Mode quests.\n\n" .. WARN .. "May flag you for PvP.|r",
-                        order = 2,
+                        width = "full",
+                        order = 1,
                         get = CreateAccessor("quest", "acceptPvP").get,
                         set = CreateAccessor("quest", "acceptPvP").set,
                     },
@@ -694,7 +429,8 @@ local function CreateQuestOptions()
                         type = "toggle",
                         name = "Accept Repeatable Quests",
                         desc = "Accept repeatable quests (daily/weekly/world).",
-                        order = 3,
+                        width = "full",
+                        order = 2,
                         get = CreateAccessor("quest", "acceptRepeatable").get,
                         set = CreateAccessor("quest", "acceptRepeatable").set,
                     },
@@ -702,7 +438,8 @@ local function CreateQuestOptions()
                         type = "toggle",
                         name = "Accept Trade Skill Quests", 
                         desc = "Accept profession/trade skill quests.",
-                        order = 4,
+                        width = "full",
+                        order = 3,
                         get = CreateAccessor("quest", "acceptTrade").get,
                         set = CreateAccessor("quest", "acceptTrade").set,
                     },
@@ -710,7 +447,8 @@ local function CreateQuestOptions()
                         type = "toggle",
                         name = "Accept Trivial Quests",
                         desc = "Accept low-level (gray) quests.",
-                        order = 5,
+                        width = "full",
+                        order = 4,
                         get = CreateAccessor("quest", "acceptTrivial").get,
                         set = CreateAccessor("quest", "acceptTrivial").set,
                     },
@@ -718,7 +456,8 @@ local function CreateQuestOptions()
                         type = "toggle",
                         name = "Accept Account-Wide Completed",
                         desc = "Accept quests already completed account-wide (Warband).",
-                        order = 6,
+                        width = "full",
+                        order = 5,
                         get = CreateAccessor("quest", "acceptAccountCompleted").get,
                         set = CreateAccessor("quest", "acceptAccountCompleted").set,
                     },
@@ -726,26 +465,32 @@ local function CreateQuestOptions()
                         type = "toggle",
                         name = "Accept Item/Proximity Quests",
                         desc = "Accept quests triggered by item use or area proximity.",
-                        order = 7,
+                        width = "full",
+                        order = 6,
                         get = CreateAccessor("quest", "acceptQuestItems").get,
                         set = CreateAccessor("quest", "acceptQuestItems").set,
                     },
-                    acceptEscort = {
-                        type = "toggle",
-                        name = "Accept Shared Group Quests",
-                        desc = "Accept escort and group quests a party member starts and shares with you. "
-                            .. "The other quest settings and your blocked list still apply.",
-                        order = 8,
-                        get = CreateAccessor("quest", "acceptEscort").get,
-                        set = CreateAccessor("quest", "acceptEscort").set,
-                    },
+                }
+            },
+            questStarters = {
+                type = "group",
+                name = "Quest Starters",
+                inline = true,
+                order = 3,
+                args = {
                     startQuestItems = {
                         type = "toggle",
                         name = "Start Quests from Items in Bags",
                         desc = "Use items in your bags that begin a quest (\"This Item Begins a Quest\"). "
-                            .. "Only items bound to you — tradeable ones like Darkmoon Faire decks are left alone. "
+                            .. "Items you could sell, like Darkmoon Faire decks, are left alone. "
                             .. "Needs Accept Item/Proximity Quests.",
-                        order = 9,
+                        width = "full",
+                        order = 1,
+                        -- ContainerEngine skips quest-starter items while item quests aren't accepted.
+                        disabled = function()
+                            local config = JustQuest.Core.GetModule("Config")
+                            return not config or config.Get("quest", "acceptQuestItems") == false
+                        end,
                         get = CreateAccessor("quest", "startQuestItems").get,
                         set = CreateAccessor("quest", "startQuestItems").set,
                     },
@@ -754,7 +499,8 @@ local function CreateQuestOptions()
                         name = "Accept Story Choices That Give a Quest",
                         desc = "Answer story windows with a single option whose button gives you a quest. "
                             .. "Windows with more than one option are always left for you.",
-                        order = 10,
+                        width = "full",
+                        order = 2,
                         get = CreateAccessor("quest", "acceptQuestChoices").get,
                         set = CreateAccessor("quest", "acceptQuestChoices").set,
                     },
@@ -763,9 +509,28 @@ local function CreateQuestOptions()
                         name = "Next-Quest Hint",
                         desc = "When a follow-up quest appears just after the quest giver's window has closed, "
                             .. "show a short hint to talk to them again.",
-                        order = 11,
+                        width = "full",
+                        order = 3,
                         get = CreateAccessor("quest", "followUpCue").get,
                         set = CreateAccessor("quest", "followUpCue").set,
+                    },
+                }
+            },
+            party = {
+                type = "group",
+                name = "Party",
+                inline = true,
+                order = 4,
+                args = {
+                    acceptEscort = {
+                        type = "toggle",
+                        name = "Accept Shared Group Quests",
+                        desc = "Accept escort and group quests a party member starts and shares with you. "
+                            .. "The other quest settings and your blocked list still apply.",
+                        width = "full",
+                        order = 1,
+                        get = CreateAccessor("quest", "acceptEscort").get,
+                        set = CreateAccessor("quest", "acceptEscort").set,
                     },
                 }
             },
@@ -773,12 +538,18 @@ local function CreateQuestOptions()
                 type = "group", 
                 name = "Reward Selection",
                 inline = true,
-                order = 3,
+                order = 5,
                 args = {
                     autoReward = {
                         type = "toggle",
                         name = "Auto-Select Rewards",
-                        desc = "Auto-pick ordinary rewards; recipes, books, profession items, collectibles, currencies, and uncertain special choices require manual selection. Single-choice rewards are still claimed automatically.",
+                        desc = "On: when a quest offers a choice of reward, JustQuest picks the best gear "
+                            .. "upgrade, or otherwise the item that sells for the most. Recipes, books, profession "
+                            .. "items, collectibles, currencies and any choice it isn't sure about are still left "
+                            .. "for you to pick.\n\n"
+                            .. "Off (default): quests that offer a choice of reward stop at the reward window so "
+                            .. "you can pick. Quests with only one reward, or no reward choice, are still turned "
+                            .. "in automatically.",
                         order = 1,
                         get = CreateAccessor("quest", "autoReward").get,
                         set = CreateAccessor("quest", "autoReward").set,
@@ -795,66 +566,28 @@ local function CreateQuestOptions()
                             return not (config and config.Get("quest", "autoReward"))
                         end,
                     },
-                    usePawnScoring = {
-                        type = "toggle",
-                        name = "Use Pawn for Upgrade Scoring",
-                        hidden = JustQuest.Constants.IS_FOREVER,  -- no Pawn there
-                        desc = "When Pawn is installed, use stat-weight scoring to pick the best upgrade.\n" ..
-                               "Disable to always compare by item level instead.",
-                        order = 3,
-                        get = CreateAccessor("quest", "usePawnScoring").get,
-                        set = CreateAccessor("quest", "usePawnScoring").set,
-                        disabled = function()
-                            local config = JustQuest.Core.GetModule("Config")
-                            if not (config and config.Get("quest", "autoReward")) then return true end
-                            if config.Get("quest", "simpleRewardMode") then return true end
-                            return PawnGetItemData == nil  -- grey out if Pawn not installed
-                        end,
-                    },
-                    pawnUseLootSpec = {
-                        type = "toggle",
-                        name = "Follow Loot Specialization",
-                        hidden = JustQuest.Constants.IS_FOREVER,  -- no Pawn, one spec per class
-                        desc = "Use your Loot Specialization setting (right-click portrait) to choose Pawn scales, " ..
-                               "rather than your currently active spec.\n" ..
-                               "Useful when queuing as DPS but gearing for tank/healer.",
-                        order = 4,
-                        get = CreateAccessor("quest", "pawnUseLootSpec").get,
-                        set = CreateAccessor("quest", "pawnUseLootSpec").set,
-                        disabled = function()
-                            local config = JustQuest.Core.GetModule("Config")
-                            if not (config and config.Get("quest", "autoReward")) then return true end
-                            if config.Get("quest", "simpleRewardMode") then return true end
-                            if config.Get("quest", "usePawnScoring") == false then return true end
-                            return PawnGetItemData == nil
-                        end,
-                    },
-                    pawnStatus = {
+                    gearScoring = {
                         type = "description",
+                        -- Which scorer ranks gear rewards: JustGear when it is loaded, else what this
+                        -- addon does alone (item level on Retail, the player's pick on WoW Forever).
+                        -- On Retail JustGear scores with its own weights or the Pawn scale the player
+                        -- chose; RewardEngine falls back to item level when it has no opinion.
                         name = function()
+                            if rawget(_G, "JustGear") then
+                                if JustQuest.Constants.IS_FOREVER then
+                                    return MUTED .. "Gear rewards are compared by JustGear.|r"
+                                end
+                                return MUTED .. "Gear rewards are compared by JustGear (its own stat weights, "
+                                    .. "or your Pawn scale if you chose Pawn). Effects it can't value are left to you.|r"
+                            end
                             if JustQuest.Constants.IS_FOREVER then
-                                return MUTED .. "Gear uses class/role stat scores. Unknown comparisons require manual selection.|r"
+                                return MUTED .. "Gear rewards are left for you to pick. "
+                                    .. "Install JustGear to have them compared for you.|r"
                             end
-                            if PawnGetItemData == nil then
-                                return MUTED .. "Pawn is not installed. Upgrade comparison uses item level.|r"
-                            end
-                            local config = JustQuest.Core.GetModule("Config")
-                            if config and config.Get("quest", "usePawnScoring") == false then
-                                return WARN .. "Pawn installed but scoring disabled. Using item level.|r"
-                            end
-                            local lootSpecID = GetLootSpecialization and GetLootSpecialization() or 0
-                            local useLootSpec = not config or config.Get("quest", "pawnUseLootSpec") ~= false
-                            local specNote = ""
-                            if useLootSpec and lootSpecID and lootSpecID > 0 then
-                                local _, lootSpecName = GetSpecializationInfoByID and GetSpecializationInfoByID(lootSpecID)
-                                specNote = " (loot spec: " .. (lootSpecName or "?") .. ")"
-                            elseif not useLootSpec then
-                                local _, specName = GetSpecializationInfo and GetSpecializationInfo(GetSpecialization())
-                                specNote = " (active spec: " .. (specName or "?") .. ")"
-                            end
-                            return GOOD .. "Pawn active" .. specNote .. ".|r"
+                            return MUTED .. "Gear rewards are compared by item level. "
+                                .. "Install JustGear to compare them by stat weights (Pawn).|r"
                         end,
-                        order = 5,
+                        order = 3,
                         fontSize = "small",
                         hidden = function()
                             local config = JustQuest.Core.GetModule("Config")
@@ -867,30 +600,37 @@ local function CreateQuestOptions()
                 type = "group",
                 name = "Blocked Quests",
                 inline = true,
-                order = 4,
+                order = 6,
                 args = {
                     info = {
                         type = "description",
-                        name = "Quests in this list are never auto-accepted. Add by quest ID.",
+                        name = "Quests on this list are never accepted or turned in for you. Handle them yourself. "
+                            .. "Add by quest ID (the number in the quest's Wowhead link).",
                         order = 1,
                         fontSize = "medium",
                     },
                     addQuest = {
                         type = "input",
                         name = "Add Quest ID",
-                        desc = "Add a quest ID to the blocked list.",
+                        desc = "Type the quest's ID number (for example, the number in its Wowhead address).",
                         width = "full",
                         order = 2,
                         get = function() return "" end,
                         set = function(info, value)
-                            local questID = tonumber(value)
-                            if questID then
-                                local config = JustQuest.Core.GetModule("Config")
-                                if config and config.AddQuestBlacklist then
-                                    config.AddQuestBlacklist(questID)
-                                    if ACR then ACR:NotifyChange("JustQuest") end
-                                end
+                            -- A quest link pasted in carries its ID too.
+                            local questID = tonumber(value:match("quest:(%d+)")) or tonumber(value)
+                            if not questID or questID < 1 or questID % 1 ~= 0 then
+                                Info(DANGER .. "Not a quest ID - type just the number.|r")
+                                return
                             end
+                            local config = JustQuest.Core.GetModule("Config")
+                            if not (config and config.AddQuestBlacklist) then return end
+                            if config.GetQuestBlacklist()[questID] then
+                                Info("Quest " .. questID .. " is already blocked.")
+                                return
+                            end
+                            config.AddQuestBlacklist(questID)
+                            if ACR then ACR:NotifyChange("JustQuest") end
                         end,
                     },
                     removeQuest = {
@@ -946,7 +686,7 @@ local function CreateQuestOptions()
                 type = "group",
                 name = "Currency Spending Whitelist",
                 inline = true,
-                order = 5,
+                order = 7,
                 args = {
                     info = {
                         type = "description",
@@ -1004,7 +744,7 @@ local function CreateQuestOptions()
                                               "Quest " .. questID
                                 local currencies = (type(entry) == "table" and entry.currencies) or ""
                                 if currencies ~= "" then
-                                    s = s .. string.format("• %s (ID: %d) — %s\n", title, questID, currencies)
+                                    s = s .. string.format("• %s (ID: %d) - %s\n", title, questID, currencies)
                                 else
                                     s = s .. string.format("• %s (ID: %d)\n", title, questID)
                                 end
@@ -1034,9 +774,14 @@ local function CreateGossipOptions()
             aggressive = {
                 type = "toggle",
                 name = "Aggressive Gossip",
-                desc = "Automatically clicks through gossip to reach quests: takes the first available option in ANY menu, not only quest-flagged or single-service ones.\n\n" ..
-                       "Still safe: options that cost money or need a typed code stop for you (the server intercepts them), blacklisted keywords are skipped, and holding Shift/Ctrl/Alt lets you read a menu manually.\n\n" ..
-                       "Turn OFF for conservative behavior — only quest-indicated dialog and single Blizzard-service steps are automated; other menus are left for you.",
+                desc = "Clicks through NPC chat to reach quests. It uses a vendor, trainer or flight master first, "
+                    .. "otherwise it follows one conversation branch looking for a quest. Inside an instance "
+                    .. "while grouped it doesn't explore conversation options, so it doesn't start an encounter "
+                    .. "by guessing.\n\n"
+                    .. "Still safe: options that cost money or need a typed code stop for you (the server intercepts "
+                    .. "them), a menu containing a blacklisted option is left for you, and holding Shift/Ctrl/Alt "
+                    .. "lets you read a menu manually.\n\n" ..
+                       "Turn OFF for conservative behavior - only quest-indicated dialog and single Blizzard-service steps are automated; other menus are left for you.",
                 width = "full",
                 order = 2,
                 get = function()
@@ -1062,8 +807,14 @@ local function CreateGossipOptions()
                     rulesInfo = {
                         type = "description",
                         name = "• " .. GOOD .. "Whitelist:|r Selected immediately (still respects repeat protection).\n" ..
-                               "• " .. DANGER .. "Blacklist:|r Matching options are skipped; addon picks next safe option.\n\n" ..
-                               EM .. "Note:|r With Aggressive Gossip on (default), any gossip option is auto-advanced to reach quests, except forced menus and money/coded options. With it off, only quest-indicated dialog and single service steps are automated.\n",
+                               "• " .. DANGER .. "Blacklist:|r an option containing this text is never picked. "
+                               .. "If a menu offers one, the addon still takes a quest or whitelisted option there "
+                               .. "but otherwise stops and leaves the menu for you, so it never chooses around it "
+                               .. "for you.\n\n" ..
+                               EM .. "Note:|r With Aggressive Gossip on (default), menus are clicked through to "
+                               .. "reach quests, except forced menus, menus with a blacklisted option, and "
+                               .. "money/coded options. With it off, only quest-indicated dialog and single "
+                               .. "service steps are automated.\n",
                         order = 1,
                         fontSize = "medium",
                     },
@@ -1077,7 +828,10 @@ local function CreateGossipOptions()
                             wlAdd = {
                                 type = "input", 
                                 name = "Add Trusted Text",
-                                desc = "Add exact gossip text to whitelist. Tip: enable Debug Mode to capture exact text.",
+                                desc = "Text to pick automatically. Any NPC option that contains this text is "
+                                    .. "chosen, even when nothing else would be, so use a distinctive phrase, not a "
+                                    .. "single word like 'yes'. Not case-sensitive. Blacklisted options are still "
+                                    .. "never picked. Tip: Debug Mode prints each option's text.",
                                 width = "full", 
                                 order = 1,
                                 get = function() return "" end,
@@ -1146,7 +900,9 @@ local function CreateGossipOptions()
                             blAdd = {
                                 type = "input", 
                                 name = "Add Dangerous Keyword",
-                                desc = "Add keyword/phrase blacklist match (substring). Examples: 'teleport', 'skip campaign'.",
+                                desc = "Text to never pick. Any NPC option that contains this text is skipped, and "
+                                    .. "JustQuest stops exploring that menu so you can choose yourself. "
+                                    .. "Not case-sensitive. Examples: 'teleport', 'skip campaign'.",
                                 width = "full", 
                                 order = 1,
                                 get = function() return "" end,
@@ -1168,7 +924,7 @@ local function CreateGossipOptions()
                                 values = function()
                                     local values = {}
                                     local config = JustQuest.Core.GetModule("Config")
-                                    local bl = config and config.Get("gossip", "blacklist") or {}
+                                    local bl = config and config.GetGossipBlacklist and config.GetGossipBlacklist() or {}
                                     for i = 1, #bl do
                                         values[bl[i]] = bl[i]
                                     end
@@ -1192,7 +948,7 @@ local function CreateGossipOptions()
                                 order = 3,
                                 name = function()
                                     local config = JustQuest.Core.GetModule("Config")
-                                    local bl = config and config.Get("gossip", "blacklist") or {}
+                                    local bl = config and config.GetGossipBlacklist and config.GetGossipBlacklist() or {}
                                     if #bl == 0 then
                                         return MUTED .. "Blocked keywords you add appear here.|r"
                                     end
@@ -1207,14 +963,16 @@ local function CreateGossipOptions()
                             blDefaults = {
                                 type = "execute", 
                                 name = "Reset Blacklist to Safe Defaults",
-                                desc = "Restore the default blacklist.",
+                                desc = "Replaces the list with JustQuest's built-in keywords (teleports and portals, "
+                                    .. "time travel, story skips, and similar). Keywords you added are removed.",
+                                confirm = true,
+                                confirmText = "Replace your blocked keywords with JustQuest's built-in list? "
+                                    .. "Keywords you added will be removed.",
                                 order = 4,
                                 func = function()
-                                    local defaults = JustQuest.Constants and JustQuest.Constants.DEFAULTS
-                                    local defaultBL = defaults and defaults.profile and defaults.profile.gossip and defaults.profile.gossip.blacklist or {}
                                     local config = JustQuest.Core.GetModule("Config")
-                                    if config then
-                                        config.Set("gossip", "blacklist", defaultBL)
+                                    if config and config.ResetGossipBlacklist then
+                                        config.ResetGossipBlacklist()
                                         if ACR then ACR:NotifyChange("JustQuest") end
                                     end
                                 end,
@@ -1227,6 +985,30 @@ local function CreateGossipOptions()
     }
 end
 
+local function containersOff()
+    local c = JustQuest.Core.GetModule("Config")
+    return not (c and c.Get("containers", "enabled"))
+end
+
+-- Required quest-loot opening needs containers on and Openable containers mode.
+local function questLootOff()
+    if containersOff() then return true end
+    return JustQuest.Core.GetModule("Config").Get("containers", "mode") == "list"
+end
+
+-- Whether required quest-loot opening can work right now: the same checks ContainerEngine
+-- makes before it reads quest data (RefreshRequiredQuestLoot). Shown as a line, never used to
+-- grey out the toggle, because Questie only becomes ready a moment after login.
+local function QuestLootStatus()
+    if not (Questie and Questie.API and QuestieLoader and LibQuestieDB
+            and LibQuestieDB.RequireContract and LibQuestieDB.Item and LibQuestieDB.Item.Get) then
+        return "unavailable"
+    end
+    if not Questie.API.isReady then return "loading" end
+    local ok, supported = pcall(LibQuestieDB.RequireContract, 4)
+    return (ok and supported) and "ready" or "unavailable"
+end
+
 local function CreateContainerOptions()
     return {
         type = "group",
@@ -1237,7 +1019,7 @@ local function CreateContainerOptions()
                 type = "description",
                 order = 1,
                 fontSize = "medium",
-                name = "Opens containers sitting in your bags for you, using the mode and lists below.",
+                name = "Opens containers sitting in your bags for you, using the choices and lists below.",
             },
 
             settings = {
@@ -1245,31 +1027,23 @@ local function CreateContainerOptions()
                 name = "Settings",
                 inline = true,
                 order = 2,
+                -- Inherited by every control here; the master toggle opts out.
+                disabled = containersOff,
                 args = {
                     enabled = {
                         type = "toggle",
                         name = "Auto-Open Containers",
-                        desc = "Auto-open containers allowed by the selected mode and category.",
+                        desc = "Auto-open containers allowed by What to Open and your lists below.",
                         order = 1,
+                        disabled = false,
                         get = CreateAccessor("containers", "enabled").get,
                         set = CreateAccessor("containers", "enabled").set,
                     },
-                    throttleDelay = {
-                        type = "range",
-                        name = "Opening Delay",
-                        desc = "Minimum delay between container opens (seconds).",
-                        min = 0.1,
-                        max = 2.0,
-                        step = 0.1,
-                        order = 2,
-                        get = CreateAccessor("containers", "throttleDelay").get,
-                        set = CreateAccessor("containers", "throttleDelay").set,
-                    },
                     mode = {
                         type = "select",
-                        name = "Auto-Open",
-                        desc = "Which containers to auto-open. Your blacklist always overrides.",
-                        order = 3,
+                        name = "What to Open",
+                        desc = "Your whitelist always opens. Your blacklist always wins over everything.",
+                        order = 2,
                         values = {
                             list = "My list only",
                             safe = "Openable containers (clams, chests, coin sacks)",
@@ -1285,13 +1059,41 @@ local function CreateContainerOptions()
                             .. "including loot inside other containers. Requires Questie and QuestieDB. "
                             .. "Delivery items and unrelated quest containers are left alone. "
                             .. "Applies only in Openable containers mode; your blacklist and lock checks still apply.",
-                        order = 4,
-                        disabled = function()
-                            local config = JustQuest.Core.GetModule("Config")
-                            return not config or config.Get("containers", "mode") == "list"
-                        end,
+                        order = 3,
+                        disabled = questLootOff,
                         get = CreateAccessor("containers", "openQuestLoot").get,
                         set = CreateAccessor("containers", "openQuestLoot").set,
+                    },
+                    questLootStatus = {
+                        type = "description",
+                        order = 3.1,
+                        fontSize = "small",
+                        name = function()
+                            local status = QuestLootStatus()
+                            if status == "ready" then
+                                return GOOD .. "Active: watching your accepted quests for required container loot.|r"
+                            elseif status == "loading" then
+                                return MUTED .. "Waiting for the quest database to finish loading.|r"
+                            end
+                            return MUTED
+                                .. "Inactive: this option needs Questie and QuestieDB, loaded and up to date.|r"
+                        end,
+                        hidden = function()
+                            if questLootOff() then return true end
+                            return not JustQuest.Core.GetModule("Config").Get("containers", "openQuestLoot")
+                        end,
+                    },
+                    throttleDelay = {
+                        type = "range",
+                        name = "Opening Delay",
+                        desc = "Base seconds between opening one container and the next. "
+                            .. "Scaled by Timing Multiplier, or halved in Fast Mode.",
+                        min = 0.1,
+                        max = 2.0,
+                        step = 0.1,
+                        order = 4,
+                        get = CreateAccessor("containers", "throttleDelay").get,
+                        set = CreateAccessor("containers", "throttleDelay").set,
                     },
                 }
             },
@@ -1523,7 +1325,7 @@ local function CreateAdvancedOptions()
                                "• Blacklisted keywords (teleports, story skips, etc.) are skipped in every mode\n" ..
                                "• Repeat and chain-depth guards prevent gossip loops\n" ..
                                "• Holding Shift, Ctrl, or Alt pauses automation so you can read a menu\n" ..
-                               "• Confirmation pop-ups are handed back to you — only the Delve and Torghast power choices you opt into are answered\n" ..
+                               "• Confirmation pop-ups are handed back to you - only the Delve and Torghast power choices you opt into are answered\n" ..
                                "• With Aggressive Gossip off, only quest-indicated dialog and single service steps are automated\n",
                         order = 1,
                         fontSize = "medium",
@@ -1539,11 +1341,16 @@ local function CreateAdvancedOptions()
                     timingMultiplier = {
                         type = "range",
                         name = "Timing Multiplier",
-                        desc = "Global delay multiplier. 0.75 = faster, 1.0 = normal, 2.0 = slower.",
+                        desc = "Scales automation delays and container opening: 0.75 = faster, 1.0 = normal, "
+                            .. "2.0 = slower. Ignored while Fast Mode is on (General).",
                         min = 0.75,
                         max = 2.0,
                         step = 0.05,
                         order = 1,
+                        disabled = function()
+                            local config = JustQuest.Core.GetModule("Config")
+                            return config and config.Get(nil, "fastMode") and true or false
+                        end,
                         get = CreateAccessor("advanced", "timingMultiplier").get,
                         set = CreateAccessor("advanced", "timingMultiplier").set,
                     },
@@ -1573,7 +1380,9 @@ local function BuildOptionsTable()
         type = "group",
         name = "JustQuest",
         args = {
-            gear = CreateGearOptions(),
+            -- The master switches only have their own panel in the AddOns list, so
+            -- the standalone window needs them too.
+            general = CreateLandingOptions(),
             instances = CreateInstanceOptions(),
             quests = CreateQuestOptions(),
             gossip = CreateGossipOptions(),
@@ -1581,6 +1390,8 @@ local function BuildOptionsTable()
             advanced = CreateAdvancedOptions(),
         },
     }
+    options.args.general.name = "General"
+    options.args.general.order = 0
     
     -- Add profiles if AceDB is available
     local config = JustQuest.Core.GetModule("Config")
@@ -1617,8 +1428,11 @@ local function EnsureRegistered()
         uiCache.blizzFrames["JustQuest"] = ACD:AddToBlizOptions("JustQuest-Landing", "JustQuest")
         uiCache.blizzFrames["JustQuest-Quests"] = ACD:AddToBlizOptions("JustQuest", "Quests", "JustQuest", "quests")
         uiCache.blizzFrames["JustQuest-Gossip"] = ACD:AddToBlizOptions("JustQuest", "NPCs", "JustQuest", "gossip")
-        uiCache.blizzFrames["JustQuest-Gear"] = ACD:AddToBlizOptions("JustQuest", "Gear", "JustQuest", "gear")
-        uiCache.blizzFrames["JustQuest-Instances"] = ACD:AddToBlizOptions("JustQuest", "Instances", "JustQuest", "instances")
+        -- A panel's own group "hidden" flag is never checked for the page it opens, so the
+        -- Instances page (content WoW Forever doesn't have) is left out there instead.
+        if not JustQuest.Constants.IS_FOREVER then
+            uiCache.blizzFrames["JustQuest-Instances"] = ACD:AddToBlizOptions("JustQuest", "Instances", "JustQuest", "instances")
+        end
         uiCache.blizzFrames["JustQuest-Containers"] = ACD:AddToBlizOptions("JustQuest", "Containers", "JustQuest", "containers")
         uiCache.blizzFrames["JustQuest-Advanced"] = ACD:AddToBlizOptions("JustQuest", "Advanced", "JustQuest", "advanced")
 
@@ -1640,11 +1454,21 @@ end
 function ConfigUI.ShowConfig()
     EnsureRegistered()
 
-    -- Open the panel
-    local rootFrame = uiCache.blizzFrames["JustQuest"]
+    -- AceConfigDialog keeps the root category's ID on the category, not on the
+    -- frame, so look it up by name. Opening is restricted (e.g. in combat), and
+    -- the client API documents a numeric ID while AceConfigDialog stores the
+    -- name, so fall back to the standalone window if the Settings panel refuses.
+    local opened = false
+    if Settings and Settings.GetCategory and Settings.OpenToCategory and uiCache.blizzFrames["JustQuest"] then
+        opened = pcall(function()
+            local category = Settings.GetCategory("JustQuest")
+            if not category then error("JustQuest settings category not found") end
+            Settings.OpenToCategory(category:GetID())
+        end)
+    end
 
-    if Settings and Settings.OpenToCategory and rootFrame and rootFrame.categoryID then
-        Settings.OpenToCategory(rootFrame.categoryID)
+    if opened then
+        return
     elseif ACD then
         ACD:Open("JustQuest")
     else

@@ -13,11 +13,54 @@ local pcall = pcall
 local lastResetTime = 0
 local recentAcceptAttempts = {}
 local ACCEPT_ATTEMPT_TTL = 5.0
+-- The quest this engine last issued an accept for, until its QUEST_ACCEPTED arrives. Core
+-- ends the step and resets the gossip chain only for this quest: QUEST_ACCEPTED also fires
+-- for bonus objectives and world quests picked up mid-conversation. Not cleared by
+-- ResetProcessing: the next menu's empty pass can run before the server confirms the
+-- accept, and clearing there would skip the chain reset for a real accept.
+local acceptingQuestID = nil
 -- Turn-ins need the same memory as accepts. The server can silently refuse one (missing
 -- gold, phasing, a group requirement) with no event back, so without this the same
 -- always-first-in-sort quest was re-selected every recovery tick and the other
 -- completable quests at that NPC were never reached.
 local recentTurnInAttempts = {}
+
+-- Hand-ins left on their progress page for the player: the items aren't in the bags, or they
+-- need a manual look. A repeatable hand-in is listed as available with no completion state,
+-- so opening it is the only way to find out — and opening it spends the conversation (nothing
+-- can reopen the NPC's list). Without this memory the first one listed was opened in every
+-- conversation and the NPC's other quests were never reached. See OrderAvailable.
+local leftHandIns = {}
+local LEFT_HAND_IN_TTL = 300
+
+-- Also drops the turn-in attempt stamp: leaving it was a decision, not a silent server refusal,
+-- so there is no answer to wait for (waiting held the NPC's gossip for nothing).
+local function NoteHandInLeft(questID)
+    if type(questID) == "number" and questID > 0 then
+        leftHandIns[questID] = GetTime()
+        recentTurnInAttempts[questID] = nil
+    end
+end
+
+-- now is passed in so one ordering pass judges every quest against the same moment.
+local function RecentlyLeft(questID, now)
+    local leftAt = leftHandIns[questID]
+    return leftAt and (now - leftAt) < LEFT_HAND_IN_TTL
+end
+
+-- Stable: hand-ins recently left for the player go after everything else, in their existing
+-- order. Last, not skipped, so one that is all that is left here still opens.
+local function LeftHandInsLast(quests)
+    if #quests < 2 then return quests end
+    local now = GetTime()
+    local fresh, left = {}, {}
+    for _, quest in ipairs(quests) do
+        local bucket = RecentlyLeft(quest.questID, now) and left or fresh
+        bucket[#bucket + 1] = quest
+    end
+    for _, quest in ipairs(left) do fresh[#fresh + 1] = quest end
+    return fresh
+end
 
 -- Authoritative quest-log-full signal. Set by ERR_QUEST_LOG_FULL (WoW fires it when
 -- an accept actually fails for fullness — the reliable signal, since the quest COUNT
@@ -38,8 +81,8 @@ local GetGameData     = JustQuest.Core.ModuleGetter("GameData")
 -- ============================================================
 -- Registered at load time (StaticPopup requires top-level registration).
 -- Shows when a quest requires currency consumption and the quest is not whitelisted.
--- Repeatable quests: 3-button (Spend Once / Cancel / Always Allow)
--- Non-repeatable quests: 2-button (Spend / Cancel) — whitelisting never makes sense
+-- Repeatable quests: 3-button (Turn In / Cancel / Always Turn In)
+-- Non-repeatable quests: 2-button (Turn In / Cancel) — whitelisting never makes sense
 -- Approval expires if the quest panel or automation eligibility changes.
 
 local function CurrencyPopup_Spend(data, alwaysAllow)
@@ -65,6 +108,12 @@ local function CurrencyPopup_Spend(data, alwaysAllow)
         local config = GetConfig()
         if config and config.AddCurrencyQuestWhitelist then
             config.AddCurrencyQuestWhitelist(data.questID, data.questTitle, data.currencyText)
+            -- The popup never shows again for this quest, so say where the choice can be undone.
+            if services.Info then
+                services.Info(JustQuest.Constants.COLORS.EMPHASIS .. tostring(data.questTitle or "This quest")
+                    .. "|r will now be turned in without asking, even when it costs currency."
+                    .. " To undo: /jq config > Quests > Currency Spending Whitelist.")
+            end
         end
     end
     safetyEngine.SetState("BUSY", "completing_quest")
@@ -72,30 +121,35 @@ local function CurrencyPopup_Spend(data, alwaysAllow)
     services.SafeCall(CompleteQuest)
 end
 
-local function CurrencyPopup_Cancel()
+local function CurrencyPopup_Cancel(data)
+    NoteHandInLeft(data and data.questID)
     local safetyEngine = JustQuest.Core.GetModule("SafetyEngine")
     if safetyEngine then safetyEngine.EndProcessing("user_cancelled_currency_spend") end
 end
 
-local function CurrencyPopup_Hide()
+local function CurrencyPopup_Hide(data)
     -- Safety net: if closed via Escape without choosing, release BUSY state
     local safetyEngine = JustQuest.Core.GetModule("SafetyEngine")
     if safetyEngine and safetyEngine.GetState() == "BUSY"
                    and safetyEngine.GetReason() == "waiting_currency_prompt" then
+        NoteHandInLeft(data and data.questID)
         safetyEngine.EndProcessing("currency_prompt_dismissed")
     end
 end
 
+-- Worded like the game's own cost confirmations: what you are doing, then what it costs.
+local CURRENCY_PROMPT = "Turn in " .. JustQuest.Constants.COLORS.EMPHASIS .. "%s|r?\n\nThis costs %s."
+
 -- 3-button variant: shown for repeatable quests (daily/weekly/general repeatable)
 StaticPopupDialogs["JUSTQUEST_CONFIRM_CURRENCY"] = {
-    text = "Quest: |cffffd100%s|r\n\nRequires:\n%s\n\nAllow JustQuest to spend this?",
-    button1 = "Spend Once",
-    button2 = "Cancel",
-    button3 = "Always Allow",
+    text = CURRENCY_PROMPT,
+    button1 = "Turn In",
+    button2 = CANCEL or "Cancel",
+    button3 = "Always Turn In",
     OnAccept = function(self, data) CurrencyPopup_Spend(data) end,
     OnAlt = function(self, data) CurrencyPopup_Spend(data, true) end,
-    OnCancel = function(self, data) CurrencyPopup_Cancel() end,
-    OnHide = function(self) CurrencyPopup_Hide() end,
+    OnCancel = function(self, data) CurrencyPopup_Cancel(data) end,
+    OnHide = function(self, data) CurrencyPopup_Hide(data) end,
     timeout = 0,
     whileDead = false,
     hideOnEscape = true,
@@ -103,18 +157,18 @@ StaticPopupDialogs["JUSTQUEST_CONFIRM_CURRENCY"] = {
 }
 
 -- 2-button variant: shown for non-repeatable quests (no whitelist option)
-StaticPopupDialogs["JUSTQUEST_CONFIRM_CURRENCY_ONCE"] = {
-    text = "Quest: |cffffd100%s|r\n\nRequires:\n%s\n\nAllow JustQuest to spend this?",
-    button1 = "Spend",
-    button2 = "Cancel",
-    OnAccept = function(self, data) CurrencyPopup_Spend(data) end,
-    OnCancel = function(self, data) CurrencyPopup_Cancel() end,
-    OnHide = function(self) CurrencyPopup_Hide() end,
-    timeout = 0,
-    whileDead = false,
-    hideOnEscape = true,
-    preferredIndex = 3,
-}
+local once = {}
+for key, value in pairs(StaticPopupDialogs["JUSTQUEST_CONFIRM_CURRENCY"]) do once[key] = value end
+once.button3, once.OnAlt = nil, nil
+StaticPopupDialogs["JUSTQUEST_CONFIRM_CURRENCY_ONCE"] = once
+
+-- QUEST_FINISHED: the quest window is gone, so the prompt can only fail its own check. The
+-- popup has no timeout and BUSY waits on it, so left up it held automation (and siblings
+-- reading IsBusy) until dismissed. Its OnHide releases BUSY and notes the hand-in as left.
+function QuestEngine.OnQuestFinished()
+    StaticPopup_Hide("JUSTQUEST_CONFIRM_CURRENCY")
+    StaticPopup_Hide("JUSTQUEST_CONFIRM_CURRENCY_ONCE")
+end
 
 -- ============================================================
 -- Quest Visibility Filters (with blacklist integration)
@@ -145,6 +199,7 @@ local function CompletionDeclined(questID)
     if safetyEngine and not safetyEngine.ShouldCompleteQuest(questID) then
         local services = GetServices()
         if services then services.Debug("Quest", "Quest completion blocked: " .. tostring(questID)) end
+        NoteHandInLeft(questID)
         LeaveForPlayer("quest_completion_declined")
         return true
     end
@@ -205,11 +260,14 @@ local function AvailableSkipReason(quest)
 end
 
 -- rawActive / rawAvailable are optional (fetched when nil). log = print why each was skipped.
--- Returns active, available (actionable only), pending.
-function QuestEngine.GetActionableQuests(rawActive, rawAvailable, log)
+-- Returns active, available (actionable only), pending, and with wantSkipped also skipped
+-- ({ title, reason } per quest left alone); only the gossip footer reads it, so other callers
+-- do not pay for building it.
+function QuestEngine.GetActionableQuests(rawActive, rawAvailable, log, wantSkipped)
     local services = GetServices()
     local started = services and services.ProfileStart and services.ProfileStart()
     local active, available, pending = {}, {}, false
+    local skipped = wantSkipped and {} or nil
 
     local function sift(list, skipReason, out)
         if type(list) ~= "table" then return end
@@ -219,6 +277,7 @@ function QuestEngine.GetActionableQuests(rawActive, rawAvailable, log)
                 out[#out + 1] = quest
             else
                 if why == "pending" then pending = true end
+                if skipped then skipped[#skipped + 1] = { title = quest.title, reason = why } end
                 if log and services and services.Debug then
                     services.Debug("Quest", "Skip " .. (quest.title or tostring(quest.questID)) .. ": " .. why)
                 end
@@ -229,7 +288,7 @@ function QuestEngine.GetActionableQuests(rawActive, rawAvailable, log)
     sift(rawActive or (services and services.SafeCall(C_GossipInfo.GetActiveQuests)), ActiveSkipReason, active)
     sift(rawAvailable or (services and services.SafeCall(C_GossipInfo.GetAvailableQuests)), AvailableSkipReason, available)
     if services and services.ProfileEnd then services.ProfileEnd("Quest filtering", started) end
-    return active, available, pending
+    return active, available, pending, skipped
 end
 
 -- ============================================================
@@ -281,6 +340,7 @@ local function ProcessActiveQuests(visible)
 
             return false
         end)
+        visible = LeftHandInsLast(visible)
     end
 
     -- Select the highest-priority visible quest
@@ -298,19 +358,35 @@ local function ProcessActiveQuests(visible)
     return false
 end
 
+-- Order for accepts: important quests, then one-time quests, then repeatable hand-ins, then any
+-- hand-in recently left for the player (see leftHandIns). Last, not skipped: when it is all
+-- that is left here it is still opened, as before. Buckets rather than table.sort, which does
+-- not keep the NPC's own order within a rank.
+local function OrderAvailable(quests)
+    if #quests < 2 then return quests end
+    local now = GetTime()
+    local buckets = { {}, {}, {}, {} }
+    for _, quest in ipairs(quests) do
+        local rank
+        if RecentlyLeft(quest.questID, now) then rank = 4
+        elseif quest.isImportant or quest.isLegendary or quest.isMeta then rank = 1
+        elseif quest.repeatable then rank = 3
+        else rank = 2 end
+        local bucket = buckets[rank]
+        bucket[#bucket + 1] = quest
+    end
+    local ordered = {}
+    for _, bucket in ipairs(buckets) do
+        for _, quest in ipairs(bucket) do ordered[#ordered + 1] = quest end
+    end
+    return ordered
+end
+
 local function ProcessAvailableQuests(visible)
     if #visible == 0 then return false end
     local services = GetServices()
 
-    -- Sort by priority (skip sort for single quest)
-    if #visible > 1 then
-        table.sort(visible, function(a, b)
-            local aImportant = a.isImportant or a.isLegendary or a.isMeta
-            local bImportant = b.isImportant or b.isLegendary or b.isMeta
-            if aImportant ~= bImportant then return aImportant end
-            return false
-        end)
-    end
+    visible = OrderAvailable(visible)
 
     -- Select the highest-priority visible quest
     for _, quest in ipairs(visible) do
@@ -358,12 +434,11 @@ end
 local function StartProcessing()
     local safetyEngine = GetSafetyEngine()
     local services = GetServices()
-    local config = GetConfig()
     
     if not (safetyEngine and safetyEngine.CanProcess()) then return false end
     if not services then return false end
     
-    local timeout = config and config.Get("advanced", "questProcessingTimeout") or 3.0
+    local timeout = JustQuest.Constants.TIMING.QUEST_PROCESSING_TIMEOUT
     if not safetyEngine.BeginProcessing("processing") then return false end
     
     JustQuest._lastProcessingTime = GetTime()
@@ -373,7 +448,10 @@ local function StartProcessing()
     services.CancelScheduled("quest_processing_timeout")
     services.ScheduleOnce("quest_processing_timeout", timeout, function()
         local safety = GetSafetyEngine()
-        if safety and safety.IsBusy() and GetTime() - (JustQuest._lastProcessingTime or 0) > timeout then
+        -- A currency prompt waits on the player for as long as they take; resetting under it
+        -- made the popup's Turn In do nothing. Its own buttons and OnHide release BUSY.
+        if safety and safety.IsBusy() and not safety.IsWaitingOnPlayer()
+                and GetTime() - (JustQuest._lastProcessingTime or 0) > timeout then
             ResetProcessing()
             -- The step we took never landed (the poll stopped on it as "handled"), so
             -- nothing else is looking: look again rather than leave the next quest sitting.
@@ -391,8 +469,7 @@ end
 function QuestEngine.ProcessLegacyQuestGreeting()
     local services = GetServices()
     local safetyEngine = GetSafetyEngine()
-    local gameData = GetGameData()
-    
+
     if not services then return end
     
     -- Modifier held: bypass automation so player can interact manually
@@ -477,11 +554,11 @@ function QuestEngine.ProcessLegacyQuestGreeting()
         }
     end
     local active, available = QuestEngine.GetActionableQuests(rawActive, rawAvailable, JustQuest._debugMode)
-    for _, quest in ipairs(active) do
+    for _, quest in ipairs(LeftHandInsLast(active)) do
         recentTurnInAttempts[quest.questID] = GetTime()
         if SelectQuest(SelectActiveQuest, quest.index) then return end
     end
-    for _, quest in ipairs(available) do
+    for _, quest in ipairs(OrderAvailable(available)) do
         if SelectQuest(SelectAvailableQuest, quest.index) then return end
     end
     
@@ -505,9 +582,10 @@ function QuestEngine.OnGossipShow(rawActive, rawAvailable, snapshot)
     end
     
     -- Filter once, up front: everything below sees only quests we will actually act on.
-    local active, available, pending = QuestEngine.GetActionableQuests(rawActive, rawAvailable, JustQuest._debugMode)
+    local active, available, pending, skipped = QuestEngine.GetActionableQuests(rawActive, rawAvailable, JustQuest._debugMode, true)
     if snapshot then
         snapshot.hasActionableQuests = #active > 0 or #available > 0 or pending
+        snapshot.skippedQuests = skipped
     end
 
     if #active == 0 and #available == 0 then
@@ -722,6 +800,7 @@ function QuestEngine.OnQuestDetail()
     if safetyEngine then
         safetyEngine.SetState("BUSY", "accepting_quest")
     end
+    acceptingQuestID = questID
 
     -- Accept quest.
     if autoAccept then
@@ -803,6 +882,7 @@ function QuestEngine.OnQuestProgress()
                                         .. " (classID=" .. tostring(classID) .. ", bindType=" .. tostring(bindType)
                                         .. ", reason=" .. reason .. ")")
                                 end
+                                NoteHandInLeft(questID)
                                 if services.OutputHalt then services.OutputHalt(reason) end
                                 if safetyEngine then safetyEngine.EndProcessing(reason) end
                                 return
@@ -813,6 +893,7 @@ function QuestEngine.OnQuestProgress()
                         if services.Debug then
                             services.Debug("Quest", "Required item unidentifiable — halting for manual confirmation")
                         end
+                        NoteHandInLeft(questID)
                         if services.OutputHalt then services.OutputHalt("quest_requires_uncached_items") end
                         if safetyEngine then safetyEngine.EndProcessing("quest_requires_uncached_items") end
                         return
@@ -847,10 +928,16 @@ function QuestEngine.OnQuestProgress()
                                and C_QuestOffer.GetQuestRequiredCurrencyInfo(i)
                     end)
                     if ok and info then
-                        tinsert(currencyLines, string.format("  %dx %s", info.requiredAmount or 1, info.name or "?"))
+                        -- "250 [icon] Resonance Crystals", as the game writes costs.
+                        local icon = info.texture and ("|T" .. info.texture .. ":0|t ") or ""
+                        local amount = info.requiredAmount or 1
+                        tinsert(currencyLines, string.format("%s %s%s",
+                            BreakUpLargeNumbers and BreakUpLargeNumbers(amount) or tostring(amount),
+                            icon, info.name or "?"))
                     end
                 end
-                local currencyText = #currencyLines > 0 and table.concat(currencyLines, "\n") or "Unknown currencies"
+                local currencyText = #currencyLines > 0 and table.concat(currencyLines, ", ")
+                    or "an unknown currency"
                 local questTitle = GetTitleText and GetTitleText() or "Unknown Quest"
 
                 if services.Debug then
@@ -876,6 +963,7 @@ function QuestEngine.OnQuestProgress()
                     currencyText = currencyText,
                 })
                 if not shown then
+                    NoteHandInLeft(questID)
                     if services.OutputHalt then services.OutputHalt("quest_requires_currency") end
                     safetyEngine.EndProcessing("currency_prompt_unavailable")
                 end
@@ -911,6 +999,7 @@ function QuestEngine.OnQuestProgress()
         if services.Debug then
             services.Debug("Quest", "Quest not completable - skipping turn-in")
         end
+        NoteHandInLeft(questID)
         LeaveForPlayer("quest_not_completable")
     end
 end
@@ -1148,6 +1237,7 @@ end
 
 function QuestEngine.OnDisable()
     ResetProcessing()
+    acceptingQuestID = nil
     questLogFull = false
     if errorEventFrame then
         errorEventFrame:UnregisterAllEvents()
@@ -1158,10 +1248,17 @@ function QuestEngine.ResetWorkflow()
     ResetProcessing()
 end
 
+function QuestEngine.IsAcceptingQuest(questID)
+    return questID ~= nil and questID == acceptingQuestID
+end
+
 -- Clear recent accept tracking for a successfully accepted quest
 function QuestEngine.OnQuestAcceptedSuccess(questID)
     if questID then
         recentAcceptAttempts[questID] = nil
+    end
+    if questID ~= nil and questID == acceptingQuestID then
+        acceptingQuestID = nil
     end
 
     -- Also prune old entries (> 60s) to prevent memory growth
@@ -1177,12 +1274,18 @@ end
 function QuestEngine.OnQuestTurnedInSuccess(questID)
     if questID then
         recentTurnInAttempts[questID] = nil
+        leftHandIns[questID] = nil  -- handed in after all: back to its normal place in line
     end
 
     local now = GetTime()
     for id, timestamp in pairs(recentTurnInAttempts) do
         if (now - timestamp) > 60 then
             recentTurnInAttempts[id] = nil
+        end
+    end
+    for id, timestamp in pairs(leftHandIns) do
+        if (now - timestamp) > LEFT_HAND_IN_TTL then
+            leftHandIns[id] = nil
         end
     end
 

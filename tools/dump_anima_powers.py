@@ -4,7 +4,7 @@
 #
 # The roster comes from SpellLabel: LabelID 630 marks roguelike-run powers (Torghast and the
 # 8.3 Horrific Visions share it). That is the enumeration the PlayerChoice DB2 tables would
-# have given us if they shipped to the client, which they do not — see the notes in
+# have given us if they shipped to the client, which they do not - see the notes in
 # Database/AnimaPowerDB.lua.
 #
 # Two things make the raw list unusable, both handled here:
@@ -29,13 +29,13 @@ def newest(csv_dir, prefix):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--csv-dir", default=r"r:\WOW\Interface\AddOns\JustAC\Documentation\wow_spell_csv")
+    ap.add_argument("--csv-dir", default=os.path.join(ROOT, "..", "JustAC", "Documentation", "wow_spell_csv"))
     ap.add_argument("--out", default=os.path.join(ROOT, "Documentation", "anima_powers_reference.md"))
     ap.add_argument("--uncurated-only", action="store_true",
                     help="omit powers already in AnimaPowerDB")
     ap.add_argument("--class", dest="klass", default=None,
                     help="only powers referencing this class's abilities (Druid, Shaman, ...). "
-                         "Class powers self-filter in play — you are only ever offered your own — "
+                         "Class powers self-filter in play - you are only ever offered your own - "
                          "so curating one class is ~30-75 powers rather than the whole roster.")
     args = ap.parse_args()
 
@@ -90,7 +90,7 @@ def main():
         curated |= {int(i) for i in re.findall(r"^\s*\[(\d+)\]", m.group(1), re.M)}
 
     # Class attribution by the abilities a power's description names. There is no class column
-    # for anima powers, and SpellClassOptions.SpellClassSet does not resolve cleanly for them —
+    # for anima powers, and SpellClassOptions.SpellClassSet does not resolve cleanly for them - 
     # but a Druid power says "Moonfire" and a Shaman one says "Flame Shock", which is enough.
     CLASS_MARKERS = {
         "Druid": ["moonfire", "rake", "rip", "starfall", "shapeshift", "bear form", "cat form",
@@ -166,13 +166,13 @@ def main():
            "rank variants and alternate IDs are collapsed onto one row.", "",
            f"{len(roster)} labelled spells -> {len(rows)} distinct powers"
            f"{' (uncurated only)' if args.uncurated_only else ''}"
-           f"{' — ' + want_class + ' only' if want_class else ''}.", "",
-           "`ids` lists every spell id sharing this description — **all of them need a score**, "
+           f"{' - ' + want_class + ' only' if want_class else ''}.", "",
+           "`ids` lists every spell id sharing this description - **all of them need a score**, "
            "since the game may offer any one. Bold ids are already in AnimaPowerDB.", "",
            "| ids | class | name | description |", "|---|---|---|---|"]
     for _, nm, ids, mine, d, cls in rows:
         shown = ", ".join(f"**{i}**" if i in mine else str(i) for i in ids)
-        out.append(f"| {shown} | {cls or '—'} | {nm} | {d[:300].replace('|', chr(92)+'|')} |")
+        out.append(f"| {shown} | {cls or ' - '} | {nm} | {d[:300].replace('|', chr(92)+'|')} |")
 
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
     io.open(args.out, "w", encoding="utf-8", newline="\n").write("\n".join(out) + "\n")

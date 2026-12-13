@@ -1,13 +1,23 @@
 # Build artifacts
 dist/
 
+# Python bytecode caches (tools/*.py) and a local virtualenv
+__pycache__/
+*.pyc
+.venv/
+
 # Development files
 .luarc.json
-.claude/
 .vscode/
 *.code-workspace
 
-# Local-only agent instruction file (references agents/tooling; never published)
+# luacheck binary: dev-only, platform-specific; tools/check.ps1 also finds ..\JustAC\tools's.
+# The .luacheckrc config IS committed.
+tools/luacheck.exe
+
+# Claude Code session files, hooks and the private instruction file (per machine;
+# CLAUDE.md only imports AGENTS.md)
+.claude/
 CLAUDE.md
 
 # Duplicate nested Ace3 lib folders (packaging artifact)

@@ -1,4 +1,4 @@
--- GossipFooter.lua — one line at the bottom of the gossip panel saying why automation
+-- GossipFooter.lua - one line at the bottom of the gossip panel saying why automation
 -- left this menu for the player.
 --
 -- When automation surfaces a menu it just stops, and a surfaced menu looks identical to
@@ -29,14 +29,14 @@ local function EnsureText()
     if not GossipFrame then return nil end
     -- The note belongs INSIDE the parchment reading area, with the rest of the text.
     -- The frame's own bottom edge is the button bar (GoodbyeButton lives there, dark
-    -- wood — dark ink is invisible on it), so anchor to the ScrollBox, which is the
-    -- scrolling content region — then lift clear of the paper's bottom edge, since the
+    -- wood - dark ink is invisible on it), so anchor to the ScrollBox, which is the
+    -- scrolling content region - then lift clear of the paper's bottom edge, since the
     -- ScrollBox overhangs it (see PARCHMENT_GAP).
     local region = GossipFrame.GreetingPanel and GossipFrame.GreetingPanel.ScrollBox
                    or GossipFrame
     -- The FontString must live on a RAISED child frame, not on the panel itself: a
     -- region on a frame renders at that frame's base level, underneath the parchment
-    -- art on higher-level children — the first version was painted over. Children
+    -- art on higher-level children - the first version was painted over. Children
     -- keep their level offset when the UIPanel manager rebases the parent, so +20
     -- stays on top. No EnableMouse: the holder is a level host, never a click target.
     local holder = CreateFrame("Frame", nil, GossipFrame)
@@ -47,7 +47,7 @@ local function EnsureText()
     holder:SetFrameLevel(GossipFrame:GetFrameLevel() + 20)
     -- QuestFontNormalSmall is what Blizzard puts on this parchment (the body text is
     -- QuestFont); it inherits the dark ink color, so the note reads as part of the
-    -- panel rather than an addon overlay. No SetTextColor — the font object's own
+    -- panel rather than an addon overlay. No SetTextColor - the font object's own
     -- color is the native one.
     text = holder:CreateFontString(nil, "OVERLAY", "QuestFontNormalSmall")
     text:SetPoint("BOTTOMLEFT")
