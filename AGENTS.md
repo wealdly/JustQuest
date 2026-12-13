@@ -55,7 +55,7 @@ Never weaken these without explicit maintainer approval. If unsure, halt and ask
   Periodic recovery un-hides fast-mode (alpha 0) frames and resets stalls.
 - The server's `GOSSIP_CONFIRM` / `GOSSIP_ENTER_CODE` prompts are never auto-accepted.
 
-Gossip auto-select has two modes (config `gossip.aggressive`, default on). Aggressive:
+Gossip auto-select has two modes (config `gossip.aggressive`, default off; an unset value counts as off). Aggressive:
 after whitelist and quest-flagged priorities, traverse any menu to reach gossip-buried
 quests, services first, then one conversation branch (in a grouped instance the
 conversation pass stands down). Conservative (off): mirrors Blizzard (whitelist,

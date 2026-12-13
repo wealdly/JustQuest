@@ -347,7 +347,7 @@ local function HandleGossip(snapshot)
     end
 
     local config = GetConfig()
-    local aggressive = not config or config.Get("gossip", "aggressive") ~= false
+    local aggressive = config ~= nil and config.Get("gossip", "aggressive") == true
 
     -- Get all options (includes unavailable/locked - needed for fingerprinting)
     local allOptions = snapshot and snapshot.options

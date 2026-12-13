@@ -29,7 +29,7 @@ When it leaves a dialog alone, a note at the bottom of the panel says why.
 
 **Quests** - Auto-accept and auto-turn-in. Block individual quests by ID. Choose whether trivial and repeatable quests count.
 
-**NPCs** - Aggressive mode (default) works through menus to reach quests buried in conversation. Conservative mode only takes quest-flagged options and single service steps. Keyword whitelist and blacklist for both.
+**NPCs** - Conservative mode (default) only takes quest-flagged options and single service steps. Aggressive mode works through menus to reach quests buried in conversation. Keyword whitelist and blacklist for both.
 
 **Rewards** - Simple mode takes the highest vendor value. Smart mode weighs quality and whether you can use it, and stops for real choices. Reward containers open themselves.
 

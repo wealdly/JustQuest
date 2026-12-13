@@ -87,7 +87,7 @@ local function CreateLandingOptions()
                 fontSize = "medium",
                 name = "Automates quest interaction safely.\n\n" ..
                     "• Accepts and turns in quests\n" ..
-                    "• Advances gossip to reach quests (Aggressive Gossip, on by default)\n" ..
+                    "• Takes quest dialog options, and clicks through menus to reach quests with Aggressive Gossip on (off by default)\n" ..
                     "• Stops for real decisions: money or coded options, blacklisted keywords, forced menus\n\n" ..
                     "Each JustQuest category in the AddOns list covers one area of automation. "
                     .. "Gear upgrade advice and party quest sharing are in the separate JustGear and "
@@ -781,14 +781,12 @@ local function CreateGossipOptions()
                     .. "Still safe: options that cost money or need a typed code stop for you (the server intercepts "
                     .. "them), a menu containing a blacklisted option is left for you, and holding Shift/Ctrl/Alt "
                     .. "lets you read a menu manually.\n\n" ..
-                       "Turn OFF for conservative behavior - only quest-indicated dialog and single Blizzard-service steps are automated; other menus are left for you.",
+                       "Off by default: only quest-indicated dialog and single Blizzard-service steps are automated; other menus are left for you.",
                 width = "full",
                 order = 2,
                 get = function()
                     local config = JustQuest.Core.GetModule("Config")
-                    local v = config and config.Get("gossip", "aggressive")
-                    if v == nil then return true end
-                    return v
+                    return config ~= nil and config.Get("gossip", "aggressive") == true
                 end,
                 set = function(info, value)
                     local config = JustQuest.Core.GetModule("Config")
@@ -811,9 +809,9 @@ local function CreateGossipOptions()
                                .. "If a menu offers one, the addon still takes a quest or whitelisted option there "
                                .. "but otherwise stops and leaves the menu for you, so it never chooses around it "
                                .. "for you.\n\n" ..
-                               EM .. "Note:|r With Aggressive Gossip on (default), menus are clicked through to "
+                               EM .. "Note:|r With Aggressive Gossip on, menus are clicked through to "
                                .. "reach quests, except forced menus, menus with a blacklisted option, and "
-                               .. "money/coded options. With it off, only quest-indicated dialog and single "
+                               .. "money/coded options. With it off (default), only quest-indicated dialog and single "
                                .. "service steps are automated.\n",
                         order = 1,
                         fontSize = "medium",

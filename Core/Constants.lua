@@ -252,7 +252,7 @@ JustQuest.Constants.DEFAULTS = {
         
         gossip = {
             enabled = true,
-            aggressive = true,  -- auto-advance any gossip option to reach quests; false = conservative (quest-flagged / single Blizzard-service step only)
+            aggressive = false, -- true = auto-advance any gossip option to reach quests; false = conservative (quest-flagged / single Blizzard-service step only)
             whitelist = {},
             -- The player's changes to GOSSIP_BLACKLIST_DEFAULTS, keyed by keyword. Sets, not a
             -- saved array: AceDB merges a saved array into a default one index by index.

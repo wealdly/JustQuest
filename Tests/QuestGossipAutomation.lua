@@ -928,5 +928,26 @@ Test("advanced defaults hold only the keys something reads", function()
     Equal(c.ns.Constants.DEFAULTS.profile.advanced.chainDepth, c.ns.Constants.LIMITS.CHAIN_DEPTH)
 end)
 
+Test("gossip is conservative unless the player turns aggressive mode on", function()
+    local menu = {
+        { gossipOptionID = 61, name = "Tell me about this place", status = 0 },
+        { gossipOptionID = 62, name = "What happened here?", status = 0 },
+    }
+    -- The shipped default, and a profile with no value at all.
+    for _, saved in ipairs({ "default", "unset" }) do
+        local c = Context()
+        if saved == "unset" then c.config.gossip.aggressive = nil end
+        if saved == "default" then Equal(c.config.gossip.aggressive, false) end
+        c.options = menu
+        c.gossip.OnGossipShow()
+        Equal(#c.calls.select, 0)
+    end
+    local c = Context()
+    c.config.gossip.aggressive = true
+    c.options = menu
+    c.gossip.OnGossipShow()
+    Equal(#c.calls.select, 1)
+end)
+
 print(string.format("%d quest/gossip regression tests passed", count))
 return count
