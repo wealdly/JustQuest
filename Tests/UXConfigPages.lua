@@ -28,6 +28,8 @@ local function Context(isForever, globals)
     local config = {
         Get = function(module, key) return c.stored[(module or "").."."..key] end,
         Set = function(module, key, value) c.stored[(module or "").."."..key] = value end,
+        -- (these tests look at every option: Show Advanced Settings on)
+        GetGlobal = function(key) return key == "showAdvanced" or nil end,
         GetDatabase = function() return nil end,
         GetQuestBlacklist = function() return c.blocked end,
         AddQuestBlacklist = function(questID) c.blocked[questID] = true end,
@@ -70,14 +72,10 @@ end
 do
     local c = Context()
     local q = c.args.quests.args
-    assert(q.questTypes.args.acceptPvP and q.questTypes.args.acceptQuestItems, "accept filters together")
-    assert(q.questStarters.args.startQuestItems and q.questStarters.args.followUpCue, "quest starters together")
+    assert(q.questTypes.args.acceptPvP and q.questTypes.args.acceptTrivial, "accept filters together")
+    assert(q.questStarters.args.acceptQuestItems and q.questStarters.args.followUpCue, "quest starters together")
     assert(q.party.args.acceptEscort, "party options together")
     assert(q.rewards.order > q.party.order, "later groups come after the split")
-    c.stored["quest.acceptQuestItems"] = false
-    Equal(q.questStarters.args.startQuestItems.disabled(), true, "bag starters need item quests")
-    c.stored["quest.acceptQuestItems"] = true
-    Equal(q.questStarters.args.startQuestItems.disabled(), false, "bag starters usable with item quests")
 end
 
 -- Blocked Quests input: bad and duplicate entries say why nothing was added.
@@ -111,10 +109,9 @@ do
     local settings = c.args.containers.args.settings
     local s = settings.args
     Equal(s.mode.name, "What to Open")
-    assert(s.mode.order < s.openQuestLoot.order and s.openQuestLoot.order < s.throttleDelay.order, "control order")
+    assert(s.enabled.order < s.mode.order and s.mode.order < s.openQuestLoot.order, "control order")
     c.stored["containers.enabled"] = false
     Equal(Disabled(settings, "mode"), true, "mode greyed out while off")
-    Equal(Disabled(settings, "throttleDelay"), true, "delay greyed out while off")
     Equal(Disabled(settings, "enabled"), false, "the containers switch itself stays usable")
     Equal(s.openQuestLoot.disabled(), true, "quest loot greyed out while off")
     c.stored["containers.enabled"] = true
@@ -155,13 +152,4 @@ do
     assert(note.name():find("JustGear", 1, true), "Forever with JustGear names JustGear")
 end
 
--- Fast Mode replaces the Timing Multiplier, so the slider greys out under it.
-do
-    local c = Context()
-    local slider = c.args.advanced.args.timingGroup.args.timingMultiplier
-    Equal(slider.disabled(), false, "multiplier usable without Fast Mode")
-    c.stored[".fastMode"] = true
-    Equal(slider.disabled(), true, "multiplier greyed out in Fast Mode")
-end
-
-print("PASS: General off state, Quests groups and inputs, NPC reset confirm, container controls, timing")
+print("PASS: General off state, Quests groups and inputs, NPC reset confirm, container controls")

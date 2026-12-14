@@ -39,7 +39,7 @@ local function Context()
         CanEnterDelve = function(self) return c.canEnter ~= false and self.selectedTierInfo ~= nil end,
     }
     e.DelvesDifficultyPickerFrame = c.picker
-    c.config = { enabled = true, delve = { autoTier = true, autoEnter = true, preferredTier = 3 } }
+    c.config = { enabled = true, delve = { autoTier = true, preferredTier = 3 } }
     ns.Core.ModuleGetter = function(name) return function() return modules[name] end end
     ns.Core.RegisterModule = function(name, mod) modules[name] = mod end
     modules.Config = { Get = function(group, key)
@@ -66,16 +66,17 @@ local function Context()
 end
 
 -- Talking to a delve entrance opens the picker through the interaction manager: the
--- preferred tier is preselected and, with autoEnter, entered through C_DelvesUI.
+-- preferred tier is preselected and the player presses the button. An old profile's saved
+-- autoEnter (no option ever set it) does not enter.
 do
     local c = Context()
+    c.config.delve.autoEnter = true
     c:Fire("GOSSIP_SHOW", "delves-difficulty-picker")
     assert(c.timers.delve_tier == nil, "the old gossip kit no longer drives the picker")
     c:Fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", TIERED_ENTRANCE)
     c:Run("delve_tier")
     assert(c.picker.selectedTierInfo and c.picker.selectedTierInfo.tier == 3, "tier 3 should be preselected")
-    c:Run("delve_enter")
-    assert(#c.entered == 1 and c.entered[1] == 3, "should enter at tier 3")
+    assert(c.timers.delve_enter == nil and #c.entered == 0, "never entered for you")
 end
 
 -- Other interaction types are ignored.
@@ -92,7 +93,7 @@ do
     c:Fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", TIERED_ENTRANCE)
     c:Run("delve_tier")
     assert(c.picker.selectedTierInfo == nil, "a locked tier must not be selected")
-    assert(c.timers.delve_enter == nil and #c.entered == 0, "a locked tier must not be entered")
+    assert(#c.entered == 0, "a locked tier must not be entered")
 end
 
 -- Lairs (or anything not a delve) is left alone: a tier preference is not consent to queue.
@@ -104,35 +105,16 @@ do
     assert(c.picker.selectedTierInfo == nil and #c.entered == 0, "Lairs must not be touched")
 end
 
--- Closing the picker cancels a pending enter.
+-- Closing the picker cancels a pending tier pick.
 do
     local c = Context()
     c:Fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", TIERED_ENTRANCE)
-    c:Run("delve_tier")
-    assert(c.timers.delve_enter, "enter should be pending")
+    assert(c.timers.delve_tier, "tier pick should be pending")
     c:Fire("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", TIERED_ENTRANCE)
-    assert(c.timers.delve_enter == nil, "hiding the picker should cancel the enter")
+    assert(c.timers.delve_tier == nil, "hiding the picker should cancel the pick")
 end
 
--- The enter re-checks at fire time: a tier changed by hand, or a picker that won't allow
--- entry (party leader rules etc.), stops it.
-do
-    local c = Context()
-    c:Fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", TIERED_ENTRANCE)
-    c:Run("delve_tier")
-    c.picker.selectedTierInfo = c.picker.tierInfos[1]
-    c:Run("delve_enter")
-    assert(#c.entered == 0, "a tier changed by hand must not be overridden")
-
-    c = Context()
-    c.canEnter = false
-    c:Fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", TIERED_ENTRANCE)
-    c:Run("delve_tier")
-    c:Run("delve_enter")
-    assert(#c.entered == 0, "must not enter when the picker would refuse")
-end
-
--- An active run locks the picker to its own tier: neither select nor enter a different one.
+-- An active run locks the picker to its own tier: never select a different one.
 do
     local c = Context()
     c.activeDelve = true
@@ -140,21 +122,12 @@ do
     c:Fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", TIERED_ENTRANCE)
     c:Run("delve_tier")
     assert(c.picker.selectedTierInfo.tier == 8, "the active run's tier must not be replaced")
-    assert(c.timers.delve_enter == nil and #c.entered == 0, "must not enter over an active run")
 
     c = Context()
     c.picker.Dropdown = { IsEnabled = function() return false end }
     c:Fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", TIERED_ENTRANCE)
     c:Run("delve_tier")
-    assert(c.picker.selectedTierInfo == nil and #c.entered == 0, "a greyed-out dropdown must not be overridden")
-
-    -- A run that starts between the preselect and the enter also stops the enter.
-    c = Context()
-    c:Fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", TIERED_ENTRANCE)
-    c:Run("delve_tier")
-    c.activeDelve = true
-    c:Run("delve_enter")
-    assert(#c.entered == 0, "the enter must re-check for an active run")
+    assert(c.picker.selectedTierInfo == nil, "a greyed-out dropdown must not be overridden")
 end
 
 -- HasActiveDelve means the party has a run going, and stays true after stepping back out.

@@ -342,7 +342,7 @@ now = now + 30
 -- ---------------------------------------------------------------- 8. story choice that grants a quest
 Load("Engines/DelveEngine.lua")
 local DE = modules.DelveEngine
-settings.acceptQuestChoices = true
+settings.acceptQuestItems = true
 local sent, choiceInfo = {}, nil
 C_PlayerChoice = {
     GetCurrentPlayerChoiceInfo = function() return choiceInfo end,
@@ -367,10 +367,10 @@ IsInInstance, IsInGroup = function() return true end, function() return true end
 Offer(OneButton({ id = 11, rewardQuestID = 42 }))
 check("grouped in an instance: left for you", #sent, 0)
 IsInInstance, IsInGroup = function() return false end, function() return false end
-settings.acceptQuestChoices = false
+settings.acceptQuestItems = false
 Offer(OneButton({ id = 11, rewardQuestID = 42 }))
 check("setting off: left for you", #sent, 0)
-settings.acceptQuestChoices = true
+settings.acceptQuestItems = true
 choiceInfo = nil; advance(20)
 
 -- ---------------------------------------------------------------- 9. quest-starting items in bags
@@ -407,10 +407,10 @@ GossipFrame:Show(); Scan()
 check("never over an open dialog", #used, 0)
 GossipFrame:Hide(); now = now + 5; Scan()
 check("used once the dialog has closed", used[1], 1)
-settings.startQuestItems = false
+settings.acceptQuestItems = false
 bag = { Slot(5, 54, true) }; Scan()
 check("setting off: not used", #used, 0)
-settings.startQuestItems = nil
+settings.acceptQuestItems = true
 advance(20)
 
 -- ---------------------------------------------------------------- 10. follow-up cue

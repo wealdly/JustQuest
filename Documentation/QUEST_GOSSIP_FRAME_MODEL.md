@@ -504,9 +504,8 @@ GOSSIP_PER_NPC_TTL = 0.30  -- Prevent repeat automation on same NPC
 -- Reinteraction check delay
 REINTERACT_CHECK_DELAY = 0.50  -- Check if NPC needs re-interaction
 
--- Timing multiplier for lag/latency
--- All delays should multiply by user-configured value (default 1.0)
-delay = BASE_DELAY * timingMultiplier
+-- Fast Mode halves the step delays (Services.GetTiming); there is no other speed setting
+delay = fastMode and BASE_DELAY * 0.5 or BASE_DELAY
 ```
 
 ### 5. Quest/Gossip Option Filtering

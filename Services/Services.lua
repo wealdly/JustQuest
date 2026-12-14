@@ -133,15 +133,8 @@ function Services.GetTiming(timingKey, fallback)
     if not baseValue then return fallback or 0 end
 
     local config = JustQuest.Core.GetModule("Config")
-    local multiplier
-    if config and config.Get(nil, "fastMode") then
-        multiplier = 0.5
-    else
-        multiplier = (config and config.Get("advanced", "timingMultiplier")) or 1.0
-        multiplier = math.max(0.75, math.min(2.0, multiplier))
-    end
-
-    return baseValue * multiplier
+    if config and config.Get(nil, "fastMode") then return baseValue * 0.5 end
+    return baseValue
 end
 
 -- Step pacing (normal mode). NoteStep marks an automated step the moment it is issued;
@@ -155,9 +148,7 @@ function Services.PaceWait()
     if config and config.Get(nil, "fastMode") then return 0 end
     local last = JustQuest._lastStepTime
     if not last then return 0 end
-    local multiplier = (config and config.Get("advanced", "timingMultiplier")) or 1.0
-    multiplier = math.max(0.75, math.min(2.0, multiplier))
-    local pace = (JustQuest.Constants.TIMING.STEP_PACE or 0) * multiplier
+    local pace = JustQuest.Constants.TIMING.STEP_PACE or 0
     return math.max(0, last + pace - GetTime())
 end
 

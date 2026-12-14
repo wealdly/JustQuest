@@ -229,7 +229,7 @@ end
 -- step honours. Grouped inside an instance it's left alone, as gossip exploration is there:
 -- a story beat can start content for the whole group.
 local function QuestChoiceAllowed(questID)
-    if not On("quest", "acceptQuestChoices") then return false, "quest choices turned off" end
+    if not On("quest", "acceptQuestItems") then return false, "item and story-choice quests turned off" end
     if IsInInstance() and IsInGroup() then return false, "grouped in an instance" end
     local services = GetServices()
     if services and services.CanAutomateBase and not services.CanAutomateBase() then
@@ -1147,7 +1147,7 @@ function DelveEngine.OnPlayerChoiceUpdate()
     if not probeArmed then
         if not MayAutomate() then return end
         if not (On("delve", "autoAcceptPower") or On("torghast", "autoSelectPower")
-                or On("quest", "acceptQuestChoices")) then return end
+                or On("quest", "acceptQuestItems")) then return end
     end
     answeredChoice = false
     infoPolls = 0
@@ -1194,9 +1194,9 @@ end
 -- ============================================================
 
 -- The picker is opened by the interaction manager (TieredEntrance), not gossip: its tiers come
--- from C_DelvesUI and entering is C_DelvesUI.SelectDelveEntranceTier. So this runs in two
--- halves: preselect the tier in the UI (cosmetic, pokes Blizzard's frame the way its own
--- dropdown does), then - only if you asked for it - actually go in.
+-- from C_DelvesUI and entering is C_DelvesUI.SelectDelveEntranceTier. JustQuest only
+-- preselects the tier in the UI (cosmetic, pokes Blizzard's frame the way its own dropdown
+-- does); going in is left to the player's own click.
 
 -- 12.1.0 gave this same frame a second job: it now also runs Lairs, whose tiers can put you
 -- into an LFG queue (`queueAsLFG`). A delve-tier preference is not consent to be queued for
@@ -1285,25 +1285,6 @@ local function SelectTier(picker)
         end)
         Notify(("Delve: selected tier %d"):format(desired))
     end
-
-    if not On("delve", "autoEnter") then return end
-    if services and services.ScheduleOnce then
-        services.ScheduleOnce("delve_enter", 0.2, function()
-            -- Re-check at fire time: the picker may have closed, the tier may have been changed
-            -- by hand, or the party state may have changed what the enter button allows.
-            if not picker:IsVisible() or not IsDelveEntrance() or PickerLocked(picker) then return end
-            local okSel, selected = pcall(picker.GetSelectedTierInfo, picker)
-            if not okSel or not selected or selected.tier ~= desired then return end
-            local okCan, canEnter = pcall(picker.CanEnterDelve, picker)
-            if not okCan or not canEnter then
-                Debug("the picker won't let you in at tier " .. desired .. " - leaving it to you")
-                return
-            end
-            Debug("entering delve at tier " .. desired)
-            local enterOK = pcall(C_DelvesUI.SelectDelveEntranceTier, desired)
-            if not enterOK then Debug("enter failed - the picker is still yours") end
-        end)
-    end
 end
 
 -- Reads Enum directly rather than through Services.GetEnumValue so the check does not
@@ -1367,7 +1348,6 @@ frame:SetScript("OnEvent", function(_, event, arg1, arg2)
         local services = GetServices()
         if services and services.CancelScheduled then
             services.CancelScheduled("delve_tier")
-            services.CancelScheduled("delve_enter")
         end
 
     elseif event == "GOSSIP_CLOSED" then

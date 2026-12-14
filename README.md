@@ -70,7 +70,7 @@ Hides quest and gossip frames during automation for a seamless experience. Frame
 
 ### Instances (Delves & Torghast)
 
-- Delve difficulty: pre-selects your preferred tier and optionally enters. Only when the game is offering a delve - the same window drives lairs, whose tiers can queue you for a group, and those are left for you
+- Delve difficulty: pre-selects your preferred tier; you press the button to go in. Only when the game is offering a delve - the same window drives lairs, whose tiers can queue you for a group, and those are left for you
 - Torghast anima power selection from a curated safety-first list - powers that stop jumping, drain health, or cap speed are never taken; pick for clearing or for farming, with optional reroll
 - Torghast wayfinder: selects your highest unlocked layer and starts the climb (group leader only, everyone gathered)
 - Quick Exit for leaving instances and parties, with optional instance reset on the way out
@@ -116,7 +116,8 @@ JustQuest sticks to quests and NPCs. These separate addons cover the rest, and e
 
 Options are available via `/jq config` or the WoW AddOns settings panel. The main
 **JustQuest** page is a short overview with the master switches; each category below
-opens from the AddOns list.
+opens from the AddOns list. Pages show only the main switches until you tick
+**Show Advanced Settings** on the main page; hidden options keep working as you set them.
 
 | Section | Purpose |
 |---------|---------|
@@ -124,7 +125,7 @@ opens from the AddOns list.
 | **NPCs** | How gossip menus are handled - aggressive vs conservative, whitelist/blacklist keywords |
 | **Instances** | Delve tier, Torghast anima powers and climb, Quick Exit and instance reset |
 | **Containers** | Auto-open mode, whitelist/blacklist management |
-| **Advanced** | Debug, timing controls, and the always-on safety summary |
+| **Advanced** | Debug mode and the always-on safety summary |
 | **Profiles** | AceDB profiles |
 
 ## Development Documentation

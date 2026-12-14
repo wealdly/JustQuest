@@ -533,38 +533,6 @@ function GameData.CanPlayerUseItem(itemLink)
     return services.SafeCall(IsUsableItem, itemLink) or false
 end
 
-function GameData.GetPlayerClass()
-    return select(2, UnitClass("player"))
-end
-
-function GameData.GetPlayerLevel()
-    return UnitLevel("player")
-end
-
--- ============================================================
--- Profession Support
--- ============================================================
-
-function GameData.HasProfession(tradeskillLineID)
-    if not tradeskillLineID then return false end
-    
-    if not C_TradeSkillUI.IsTradeSkillLinked() then
-        local professionInfo = C_TradeSkillUI.GetTradeSkillLineInfoByID and 
-                              C_TradeSkillUI.GetTradeSkillLineInfoByID(tradeskillLineID)
-        return professionInfo and professionInfo.skillLevel > 0
-    end
-    
-    return false
-end
-
-function GameData.GetProfessionSkillLevel(tradeskillLineID)
-    if not tradeskillLineID then return 0 end
-    
-    local professionInfo = C_TradeSkillUI.GetTradeSkillLineInfoByID and 
-                          C_TradeSkillUI.GetTradeSkillLineInfoByID(tradeskillLineID)
-    return professionInfo and professionInfo.skillLevel or 0
-end
-
 -- ============================================================
 -- Currency and Economy
 -- ============================================================
@@ -572,10 +540,6 @@ end
 function GameData.GetVendorPrice(itemID)
     if not itemID then return 0 end
     return select(11, GetItemInfo(itemID)) or 0
-end
-
-function GameData.GetPlayerMoney()
-    return GetMoney()
 end
 
 -- ============================================================
@@ -593,13 +557,6 @@ function GameData.IsQuestComplete(questID)
     
     local questInfo = C_QuestLog.GetInfo(logIndex)
     return questInfo and questInfo.isComplete
-end
-
-function GameData.IsQuestInLog(questID)
-    if not questID then return false end
-    
-    local logIndex = C_QuestLog and C_QuestLog.GetLogIndexForQuestID(questID)
-    return logIndex ~= nil
 end
 
 -- ============================================================

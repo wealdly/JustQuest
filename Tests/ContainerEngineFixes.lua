@@ -78,6 +78,7 @@ local function Context(slots)
     c.config = Load("Core\\Config.lua")
     c.config.Initialize()
     c.engine = Load("Engines\\ContainerEngine.lua")
+    c.ns = ns
     c.engine.Initialize()
     function c:Count(id)
         local n = 0
@@ -175,12 +176,25 @@ end
 do
     local c = Context({ { 600, 3 } })
     c.config.Set(nil, "fastMode", false)
-    c.config.Set("containers", "throttleDelay", 1.5)
+    c.ns.Constants.TIMING.CONTAINER_THROTTLE = 1.5
     c.engine.OpenBagContainers()
     Equal(#c.attempts, 1, "first box used")
     c.now = c.now + 1.1
     c.timers.container_confirm()
     Equal(c.confirmed, 1, "the open is settled by the confirm check")
+end
+
+-- Opening Delay and Timing Multiplier are gone: a value saved by an older version is ignored.
+do
+    local c = Context({ { 600, 1, true }, { 700, 1 } })
+    c.config.Set(nil, "fastMode", false)
+    c.config.Set("containers", "throttleDelay", 2.0)
+    c.config.Set("advanced", "timingMultiplier", 2.0)
+    c.engine.OpenBagContainers()
+    Equal(#c.attempts, 1, "first box tried")
+    c.now = c.now + 1.1
+    c.engine.OpenBagContainers()
+    Equal(#c.attempts, 2, "after a refusal the next box waits only the built-in delay")
 end
 
 print("PASS: container retry cap holds across other opens; loot window is not a refusal")

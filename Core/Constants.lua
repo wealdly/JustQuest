@@ -120,7 +120,7 @@ JustQuest.Constants.TIMING = {
     -- in Services (DispatchTick), which retries to RE_PUMP_TOTAL_TIME.
     GOSSIP_EVENT_DISPATCH = 0.05,
 
-    -- Step delays (scaled by timing multiplier)
+    -- Step delays (halved in Fast Mode, see Services.GetTiming)
     SERVER_SYNC_DELAY = 0.15,
     QUEST_PUMP_STANDARD = 0.15,
     GOSSIP_REENTER_COOLDOWN = 0.15,
@@ -140,7 +140,7 @@ JustQuest.Constants.TIMING = {
     AUTO_RECOVERY_TIMEOUT = 1.5,
     REINTERACT_QUEST_WINDOW = 0.5,
     
-    -- Container housekeeping (not scaled)
+    -- Container housekeeping (not scaled, except the throttle: halved in Fast Mode)
     CONTAINER_THROTTLE = 0.5,
     CONTAINER_CLEANUP_INTERVAL = 60,
     CONTAINER_STALE_TIMEOUT = 120,
@@ -161,8 +161,8 @@ JustQuest.Constants.TIMING = {
     -- one. Server replies vary (~0.05-0.3s) and quest frames used to be answered the instant
     -- they opened while gossip waited a tick, so windows flashed by at uneven speeds. Measured
     -- from the PREVIOUS STEP, not from the window opening, so a reply faster than this is
-    -- absorbed entirely and a slower one isn't delayed further. Scaled by the timing
-    -- multiplier; fast mode skips it (see Services.PaceWait).
+    -- absorbed entirely and a slower one isn't delayed further. Fast mode skips it (see
+    -- Services.PaceWait).
     STEP_PACE = 0.25,
     RE_PUMP_TOTAL_TIME = 3.5,
     -- After a turn-in / accept: keep watching the open dialog this long for the next quest
@@ -243,9 +243,9 @@ JustQuest.Constants.DEFAULTS = {
             simpleRewardMode = false,
             currencyQuestWhitelist = {},  -- quests allowed to auto-spend currencies
             acceptAccountCompleted = true,
+            -- Quests started by an item or by walking into an area, bound "This Item Begins a
+            -- Quest" items in your bags, and one-option story choices that only grant a quest.
             acceptQuestItems = true,
-            startQuestItems = true,     -- use bound "This Item Begins a Quest" items in your bags
-            acceptQuestChoices = true,  -- answer one-option story choices that only grant a quest
             followUpCue = true,         -- hint when a follow-up appears after the dialog closed
             blockedQuests = {},
         },
@@ -262,7 +262,6 @@ JustQuest.Constants.DEFAULTS = {
         
         containers = {
             enabled = true,
-            throttleDelay = 0.5,
             -- What counts as auto-openable:
             --   "list" = your whitelist only
             --   "safe" = whitelist + openable containers (clams/chests/coin sacks) [default]
@@ -279,7 +278,6 @@ JustQuest.Constants.DEFAULTS = {
             hidePowerFrame = true,   -- hide the power popup while auto-taking it
             autoTier = false,        -- auto-pick a tier when the delve picker opens
             preferredTier = 1,       -- which tier (1-11) autoTier selects
-            autoEnter = false,       -- enter the delve after autoTier picks (autoTier only)
         },
 
         -- Torghast-style anima power choices. Kept a sibling of `delve` rather than nested
@@ -301,16 +299,15 @@ JustQuest.Constants.DEFAULTS = {
             resetInstanceOnExit = false,
             exitGlowSeen = false,  -- glow the Exit button until first use, then stop
         },
-        
-        -- Auto-generated from TIMING table
-        advanced = {},
-    }
+        -- Timing and the gossip chain-depth limit are built in (TIMING, LIMITS.CHAIN_DEPTH).
+        -- Older versions saved advanced.timingMultiplier, advanced.chainDepth and
+        -- containers.throttleDelay; nothing reads them now.
+    },
+    -- Account-wide, so a profile copy or reset never changes how the options panel looks.
+    global = {
+        showAdvanced = false,  -- Show Advanced Settings: every option, not just the basic ones
+    },
 }
-
--- Only the advanced settings the options page exposes get defaults. Timing values stay in
--- TIMING; a setting with no default (autoRecoveryTimeout) falls back to its TIMING value.
-JustQuest.Constants.DEFAULTS.profile.advanced.timingMultiplier = 1.0
-JustQuest.Constants.DEFAULTS.profile.advanced.chainDepth = JustQuest.Constants.LIMITS.CHAIN_DEPTH
 
 
 -- Non-quest/gossip NPC frames — automation halts if any are visible

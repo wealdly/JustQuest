@@ -188,19 +188,10 @@ local function IsContainerOpeningEnabled()
 end
 
 local function GetThrottleDelay()
+    local delay = JustQuest.Constants.TIMING.CONTAINER_THROTTLE
     local config = GetConfig()
-    if not config then
-        return JustQuest.Constants.TIMING.CONTAINER_THROTTLE
-    end
-    
-    local delay = config.Get("containers", "throttleDelay") or JustQuest.Constants.TIMING.CONTAINER_THROTTLE
-    local multiplier
-    if config.Get(nil, "fastMode") then
-        multiplier = 0.5
-    else
-        multiplier = config.Get("advanced", "timingMultiplier") or 1.0
-    end
-    return delay * multiplier
+    if config and config.Get(nil, "fastMode") then return delay * 0.5 end
+    return delay
 end
 
 -- Detect bag sorting by tracking rapid BAG_UPDATE events (addon sorters or manual moves).
@@ -483,7 +474,7 @@ function ContainerEngine.OpenBagContainers()
     end
 
     -- After the settle, not before: the 1.1s confirm check exists because a refused open fires no
-    -- events, and a throttle set above that delay turned it away before it could settle anything.
+    -- events, and a throttle longer than that delay would turn it away before it settled anything.
     if not hasExpectedContainer and currentTime - lastOpenTime < GetThrottleDelay() then
         return
     end
@@ -523,9 +514,7 @@ local QUEST_SCAN_INTERVAL = 1.0
 local function StartBagQuest()
     local config = GetConfig()
     if not (config and config.Get(nil, "enabled")) then return end
-    if config.Get("quest", "startQuestItems") == false or config.Get("quest", "acceptQuestItems") == false then
-        return
-    end
+    if config.Get("quest", "acceptQuestItems") == false then return end
     if not (C_Container and C_Container.GetContainerItemQuestInfo) then return end
     if InCombatLockdown() then
         skippedForCombat = true

@@ -35,7 +35,7 @@ When it leaves a dialog alone, a note at the bottom of the panel says why.
 
 **Containers** - Opens clams, chests, coin sacks and similar from your bags, recognized from game data rather than a hand-maintained list. Whitelist and blacklist as you like. Nothing opens at the bank.
 
-**Delves** - Pre-selects your preferred tier and optionally enters. Delves only: the same window sets lair difficulty now, and some lair tiers queue you for a group.
+**Delves** - Pre-selects your preferred tier; you press the button to go in. Delves only: the same window sets lair difficulty now, and some lair tiers queue you for a group.
 
 **Torghast** - Picks anima powers from a curated list. Powers that stop you jumping, drain health or cap speed are never taken, and a power that states its own drawback is refused. Pick for clearing or for farming, with an optional reroll. The wayfinder selects your highest unlocked layer and starts the climb.
 

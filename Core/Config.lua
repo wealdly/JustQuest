@@ -113,6 +113,25 @@ function Config.Set(module, key, value)
     Config.Save()
 end
 
+-- Account-wide settings (AceDB's global section; defaults in DEFAULTS.global). Without AceDB
+-- they last for the session only.
+local sessionGlobal = {}
+
+function Config.GetGlobal(key)
+    local store = dbObj and dbObj.global or sessionGlobal
+    local value = store[key]
+    if value == nil then
+        local defaults = GetDefaults().global
+        value = defaults and defaults[key]
+    end
+    return value
+end
+
+function Config.SetGlobal(key, value)
+    local store = dbObj and dbObj.global or sessionGlobal
+    store[key] = value
+end
+
 function Config.Save()
     -- AceDB already persists the live profile under profiles[profileKey].
     -- "profile" is one of AceDB's own section keys, so writing the flat
@@ -316,6 +335,20 @@ local function MigrateGossipBlacklist(profile)
     gossip.blacklist = nil
 end
 
+-- Bag quest starters (quest.startQuestItems) and one-option story choices
+-- (quest.acceptQuestChoices) had their own switches; quest.acceptQuestItems now covers both. A
+-- profile that had any of the three off keeps the merged one off. Runs once: the old keys are
+-- cleared.
+local function MigrateQuestItems(profile)
+    local quest = type(profile) == "table" and profile.quest
+    if type(quest) ~= "table" then return end
+    if quest.startQuestItems == nil and quest.acceptQuestChoices == nil then return end
+    if quest.startQuestItems == false or quest.acceptQuestChoices == false then
+        quest.acceptQuestItems = false
+    end
+    quest.startQuestItems, quest.acceptQuestChoices = nil, nil
+end
+
 -- ============================================================
 -- Quest Blacklist Management
 -- ============================================================
@@ -342,11 +375,6 @@ function Config.RemoveQuestBlacklist(questID)
     Config.Set("quest", "blockedQuests", blockedQuests)
     
     Debug("Removed quest from blacklist: " .. questID)
-end
-
-function Config.ClearQuestBlacklist()
-    Config.Set("quest", "blockedQuests", {})
-    Debug("Cleared quest blacklist")
 end
 
 function Config.GetQuestBlacklist()
@@ -995,8 +1023,7 @@ local function HandleSlashCommand(msg)
             print("|cff00ccffJustQuest:|r In a delve: " .. (inDelve and "|cff00ff00YES|r" or "|cff888888no|r"))
             print("  auto-take powers: " .. tostring(Config.Get("delve", "autoAcceptPower")))
             print("  auto-select tier: " .. tostring(Config.Get("delve", "autoTier"))
-                  .. " (tier " .. tostring(Config.Get("delve", "preferredTier"))
-                  .. ", go straight in: " .. tostring(Config.Get("delve", "autoEnter")) .. ")")
+                  .. " (tier " .. tostring(Config.Get("delve", "preferredTier")) .. ")")
         else
             print("|cffff6666Usage:|r /jq delve [on||off||check]")
         end
@@ -1297,6 +1324,7 @@ function Config.Initialize()
         local function OnProfileSwapped()
             database.profile = dbObj.profile or database.profile
             MigrateGossipBlacklist(database.profile)
+            MigrateQuestItems(database.profile)
             debugMode = database.profile.debugMode or false
             JustQuest._debugMode = debugMode and true or false
             local services = JustQuest.Core.GetModule("Services")
@@ -1331,7 +1359,8 @@ function Config.Initialize()
         }
     end
     MigrateGossipBlacklist(database.profile)
-    
+    MigrateQuestItems(database.profile)
+
     if not database.profile.quest then
         database.profile.quest = {
             enabled = true,
@@ -1343,10 +1372,6 @@ function Config.Initialize()
             autoReward = false,
             simpleRewardMode = false,
         }
-    end
-    
-    if not database.profile.advanced then
-        database.profile.advanced = defaultConfig.profile.advanced or {}
     end
 end
 

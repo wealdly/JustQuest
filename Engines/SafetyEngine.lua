@@ -182,8 +182,7 @@ function SafetyEngine.Initialize()
 
             if state ~= "BUSY" then return end
 
-            local config = GetConfig()
-            local timeout = config and config.Get("advanced", "autoRecoveryTimeout") or JustQuest.Constants.TIMING.AUTO_RECOVERY_TIMEOUT
+            local timeout = JustQuest.Constants.TIMING.AUTO_RECOVERY_TIMEOUT
 
             -- Recover BUSY state when the frame is already closed (fast path), OR
             -- when automation has stalled past the full timeout even with a frame
@@ -294,8 +293,7 @@ end
 -- ============================================================
 
 function SafetyEngine.ValidateChainDepth(currentDepth)
-    local config = GetConfig()
-    local maxDepth = config and config.Get("advanced", "chainDepth") or JustQuest.Constants.LIMITS.CHAIN_DEPTH
+    local maxDepth = JustQuest.Constants.LIMITS.CHAIN_DEPTH
 
     if currentDepth > maxDepth then
         DebugSafety("HALT: max depth (" .. currentDepth .. " > " .. maxDepth .. ")")
@@ -390,8 +388,7 @@ function SafetyEngine.BeginProcessing(reason)
     end
 
     if state ~= "IDLE" then
-        local config = GetConfig()
-        local timeout = config and config.Get("advanced", "autoRecoveryTimeout") or JustQuest.Constants.TIMING.AUTO_RECOVERY_TIMEOUT
+        local timeout = JustQuest.Constants.TIMING.AUTO_RECOVERY_TIMEOUT
         -- Measure the gap since the last automation STEP, not since the chain first went
         -- BUSY. stateStartTime only moves on an actual state change, so a BUSY->BUSY
         -- step (accepting -> completing -> reward) never refreshed it: any chain running
@@ -462,8 +459,7 @@ function SafetyEngine.CanProcess()
     end
 
     -- BUSY state: auto-recover if stuck or frame closed
-    local config = GetConfig()
-    local timeout = config and config.Get("advanced", "autoRecoveryTimeout") or JustQuest.Constants.TIMING.AUTO_RECOVERY_TIMEOUT
+    local timeout = JustQuest.Constants.TIMING.AUTO_RECOVERY_TIMEOUT
     local timeSinceActivity = GetTime() - (JustQuest._lastProcessingTime or 0)
 
     if timeSinceActivity > timeout then

@@ -674,9 +674,8 @@ Test("step pace: normal mode holds to the pace since the last step, fast mode do
     assert(math.abs(c.services.PaceWait() - 0.25) < 1e-9)
     c.now = c.now + 0.1
     assert(math.abs(c.services.PaceWait() - 0.15) < 1e-9)
-    c.config.advanced.timingMultiplier = 5
-    assert(math.abs(c.services.PaceWait() - 0.4) < 1e-9, "multiplier clamps to 2x")
-    c.config.advanced.timingMultiplier = 1.0
+    c.config.advanced = { timingMultiplier = 2 }
+    assert(math.abs(c.services.PaceWait() - 0.15) < 1e-9, "a saved Timing Multiplier is ignored")
     c.now = c.now + 0.2
     Equal(c.services.PaceWait(), 0)
     c.services.NoteStep()
@@ -918,14 +917,16 @@ Test("quest-step timeout comes from Constants.TIMING, unscaled", function()
         assert(found, "no timeout scheduled at the TIMING value")
     end
 end)
-Test("advanced defaults hold only the keys something reads", function()
+Test("no advanced setting is left: timing and chain depth are built in", function()
     local c = Context()
-    local keys = {}
-    for key in pairs(c.ns.Constants.DEFAULTS.profile.advanced) do keys[#keys + 1] = key end
-    table.sort(keys)
-    Equal(table.concat(keys, ","), "chainDepth,timingMultiplier")
-    Equal(c.ns.Constants.DEFAULTS.profile.advanced.timingMultiplier, 1.0)
-    Equal(c.ns.Constants.DEFAULTS.profile.advanced.chainDepth, c.ns.Constants.LIMITS.CHAIN_DEPTH)
+    Equal(c.ns.Constants.DEFAULTS.profile.advanced, nil)
+    Equal(c.ns.Constants.DEFAULTS.profile.containers.throttleDelay, nil)
+    Equal(c.ns.Constants.DEFAULTS.profile.delve.autoEnter, nil)
+    c.config.advanced = { timingMultiplier = 2, chainDepth = 1, autoRecoveryTimeout = 99 }
+    Equal(c.services.GetTiming("STEP_PACE"), c.ns.Constants.TIMING.STEP_PACE)
+    local limit = c.ns.Constants.LIMITS.CHAIN_DEPTH
+    Equal(c.safety.ValidateChainDepth(limit), true)
+    Equal(c.safety.ValidateChainDepth(limit + 1), false)
 end)
 
 Test("gossip is conservative unless the player turns aggressive mode on", function()

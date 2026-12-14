@@ -267,4 +267,53 @@ do  -- an old save with a middle keyword removed: AceDB kept the shifted indices
     Equal(#list, n, "one removed, one added")
 end
 
+do  -- the three quest-starter switches are now one: any of them off turns it off, once
+    local function Migrated(quest)
+        local db, lib = AceDBWith({ gossip = { whitelist = {} }, quest = quest })
+        local c = Context(false, lib)
+        return db.profile.quest, c, db
+    end
+    local q = Migrated({ startQuestItems = false })
+    Equal(q.acceptQuestItems, false, "bag starters off: merged switch off")
+    Equal(q.startQuestItems, nil, "old bag-starter key cleared")
+    Equal(q.acceptQuestChoices, nil, "old story-choice key cleared")
+    q = Migrated({ acceptQuestChoices = false })
+    Equal(q.acceptQuestItems, false, "story choices off: merged switch off")
+    q = Migrated({ acceptQuestItems = false, startQuestItems = true })
+    Equal(q.acceptQuestItems, false, "item quests off stays off")
+    Equal(q.startQuestItems, nil, "old key cleared")
+    local c
+    q, c = Migrated({ startQuestItems = true, acceptQuestChoices = true })
+    Equal(q.acceptQuestItems, nil, "all on: nothing saved")
+    Equal(q.startQuestItems, nil, "old key cleared")
+    Equal(c.config.Get("quest", "acceptQuestItems"), true, "merged switch reads its default")
+    -- A profile switched to later is migrated too, and a migrated one is left as it is.
+    local db
+    q, c, db = Migrated({})
+    db.profile = { gossip = { whitelist = {} }, quest = { acceptQuestChoices = false } }
+    db.callbacks.OnProfileChanged()
+    Equal(db.profile.quest.acceptQuestItems, false, "swapped-in profile migrated")
+    Equal(db.profile.quest.acceptQuestChoices, nil, "and its old key cleared")
+    db.profile.quest.acceptQuestItems = true
+    db.callbacks.OnProfileChanged()
+    Equal(db.profile.quest.acceptQuestItems, true, "a later choice is kept")
+    local defaults = c.ns.Constants.DEFAULTS.profile.quest
+    Equal(defaults.startQuestItems, nil, "no bag-starter default")
+    Equal(defaults.acceptQuestChoices, nil, "no story-choice default")
+end
+
+do  -- Show Advanced Settings is account-wide and off by default
+    local c = Context(false)
+    Equal(c.ns.Constants.DEFAULTS.global.showAdvanced, false, "AceDB global default")
+    Equal(c.config.GetGlobal("showAdvanced"), false, "off by default")
+    c.config.SetGlobal("showAdvanced", true)
+    Equal(c.config.GetGlobal("showAdvanced"), true, "saved")
+    Equal(c.config.Get(nil, "showAdvanced"), nil, "not a profile setting")
+    local db, lib = AceDBWith({ gossip = { whitelist = {} } })
+    db.global = {}
+    local a = Context(false, lib)
+    a.config.SetGlobal("showAdvanced", true)
+    Equal(db.global.showAdvanced, true, "kept in AceDB's account-wide section")
+end
+
 print("PASS: container links, Forever delve gating, inspect availability, chat escapes, profile switch, gossip blacklist storage")

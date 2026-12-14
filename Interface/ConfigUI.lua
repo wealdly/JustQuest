@@ -135,8 +135,7 @@ local function CreateLandingOptions()
                         type = "toggle",
                         name = "Fast Mode",
                         desc = "Halves automation delays, skips the pause between steps, and hides quest and NPC "
-                            .. "windows while they're handled. NPC chat with nothing to click is closed for you. "
-                            .. "While on, the Timing Multiplier in Advanced is ignored.",
+                            .. "windows while they're handled. NPC chat with nothing to click is closed for you.",
                         width = "full",
                         order = 3,
                         get = CreateAccessor(nil, "fastMode").get,
@@ -162,6 +161,29 @@ local function CreateLandingOptions()
                         order = 5,
                         get = CreateAccessor(nil, "automationSummary").get,
                         set = CreateAccessor(nil, "automationSummary").set,
+                    },
+                    -- Basic/advanced switch (ApplyTiers). Saved for the whole account, not the
+                    -- profile, so a profile copy or reset never changes how the panel looks.
+                    showAdvanced = {
+                        type = "toggle",
+                        name = "Show Advanced Settings",
+                        desc = "Show every option on every page. Off: only the main switches show. "
+                            .. "Hidden options keep working as you set them.",
+                        width = "full",
+                        order = 6,
+                        disabled = false,
+                        get = function()
+                            local config = JustQuest.Core.GetModule("Config")
+                            return config ~= nil and config.GetGlobal("showAdvanced") == true
+                        end,
+                        set = function(_, value)
+                            local config = JustQuest.Core.GetModule("Config")
+                            if config then config.SetGlobal("showAdvanced", value or nil) end
+                            if ACR then
+                                ACR:NotifyChange("JustQuest")
+                                ACR:NotifyChange("JustQuest-Landing")
+                            end
+                        end,
                     },
                 }
             },
@@ -240,7 +262,7 @@ local function CreateInstanceOptions()
                         order = 1,
                         fontSize = "medium",
                         name = "A delve power is offered one at a time, it's always worth taking, and there's nothing to decide - so it can be answered without weighing anything.\n\n" ..
-                               WARN .. "The difficulty picker is otherwise left alone entirely: JustQuest never touches a tier unless you turn on Auto-Select Tier below.|r",
+                               WARN .. "The difficulty picker is otherwise left alone entirely: JustQuest never touches a tier unless you turn on Auto-Select Tier (under Show Advanced Settings).|r",
                     },
 
                     powers = {
@@ -461,15 +483,6 @@ local function CreateQuestOptions()
                         get = CreateAccessor("quest", "acceptAccountCompleted").get,
                         set = CreateAccessor("quest", "acceptAccountCompleted").set,
                     },
-                    acceptQuestItems = {
-                        type = "toggle",
-                        name = "Accept Item/Proximity Quests",
-                        desc = "Accept quests triggered by item use or area proximity.",
-                        width = "full",
-                        order = 6,
-                        get = CreateAccessor("quest", "acceptQuestItems").get,
-                        set = CreateAccessor("quest", "acceptQuestItems").set,
-                    },
                 }
             },
             questStarters = {
@@ -478,31 +491,21 @@ local function CreateQuestOptions()
                 inline = true,
                 order = 3,
                 args = {
-                    startQuestItems = {
+                    -- One switch for every quest that starts without a quest giver: QuestEngine
+                    -- (item and area quests), ContainerEngine (bag starters) and DelveEngine
+                    -- (one-option story choices).
+                    acceptQuestItems = {
                         type = "toggle",
-                        name = "Start Quests from Items in Bags",
-                        desc = "Use items in your bags that begin a quest (\"This Item Begins a Quest\"). "
-                            .. "Items you could sell, like Darkmoon Faire decks, are left alone. "
-                            .. "Needs Accept Item/Proximity Quests.",
+                        name = "Quests from Items, Areas and Story Choices",
+                        desc = "Accept quests started by an item or by walking into an area, use items in "
+                            .. "your bags that begin a quest (\"This Item Begins a Quest\"), and answer story "
+                            .. "windows with a single option whose button gives you a quest.\n\n"
+                            .. "Items you could sell, like Darkmoon Faire decks, are left alone, and story "
+                            .. "windows with more than one option are always left for you.",
                         width = "full",
                         order = 1,
-                        -- ContainerEngine skips quest-starter items while item quests aren't accepted.
-                        disabled = function()
-                            local config = JustQuest.Core.GetModule("Config")
-                            return not config or config.Get("quest", "acceptQuestItems") == false
-                        end,
-                        get = CreateAccessor("quest", "startQuestItems").get,
-                        set = CreateAccessor("quest", "startQuestItems").set,
-                    },
-                    acceptQuestChoices = {
-                        type = "toggle",
-                        name = "Accept Story Choices That Give a Quest",
-                        desc = "Answer story windows with a single option whose button gives you a quest. "
-                            .. "Windows with more than one option are always left for you.",
-                        width = "full",
-                        order = 2,
-                        get = CreateAccessor("quest", "acceptQuestChoices").get,
-                        set = CreateAccessor("quest", "acceptQuestChoices").set,
+                        get = CreateAccessor("quest", "acceptQuestItems").get,
+                        set = CreateAccessor("quest", "acceptQuestItems").set,
                     },
                     followUpCue = {
                         type = "toggle",
@@ -510,7 +513,7 @@ local function CreateQuestOptions()
                         desc = "When a follow-up quest appears just after the quest giver's window has closed, "
                             .. "show a short hint to talk to them again.",
                         width = "full",
-                        order = 3,
+                        order = 2,
                         get = CreateAccessor("quest", "followUpCue").get,
                         set = CreateAccessor("quest", "followUpCue").set,
                     },
@@ -1031,7 +1034,7 @@ local function CreateContainerOptions()
                     enabled = {
                         type = "toggle",
                         name = "Auto-Open Containers",
-                        desc = "Auto-open containers allowed by What to Open and your lists below.",
+                        desc = "Auto-open containers allowed by What to Open and your lists (under Show Advanced Settings).",
                         order = 1,
                         disabled = false,
                         get = CreateAccessor("containers", "enabled").get,
@@ -1078,20 +1081,11 @@ local function CreateContainerOptions()
                         end,
                         hidden = function()
                             if questLootOff() then return true end
-                            return not JustQuest.Core.GetModule("Config").Get("containers", "openQuestLoot")
+                            local config = JustQuest.Core.GetModule("Config")
+                            -- (the option it speaks of is an advanced one)
+                            if config.GetGlobal("showAdvanced") ~= true then return true end
+                            return not config.Get("containers", "openQuestLoot")
                         end,
-                    },
-                    throttleDelay = {
-                        type = "range",
-                        name = "Opening Delay",
-                        desc = "Base seconds between opening one container and the next. "
-                            .. "Scaled by Timing Multiplier, or halved in Fast Mode.",
-                        min = 0.1,
-                        max = 2.0,
-                        step = 0.1,
-                        order = 4,
-                        get = CreateAccessor("containers", "throttleDelay").get,
-                        set = CreateAccessor("containers", "throttleDelay").set,
                     },
                 }
             },
@@ -1296,7 +1290,7 @@ local function CreateAdvancedOptions()
         args = {
             intro = {
                 type = "description",
-                name = "Debugging and timing controls. The defaults are right for almost everyone.",
+                name = "Debug output, and the protections that are always on.",
                 order = 1,
                 fontSize = "medium",
             },
@@ -1330,43 +1324,168 @@ local function CreateAdvancedOptions()
                     },
                 }
             },
-            timingGroup = {
-                type = "group",
-                name = "Timing Settings",
-                inline = true,
-                order = 4,
-                args = {
-                    timingMultiplier = {
-                        type = "range",
-                        name = "Timing Multiplier",
-                        desc = "Scales automation delays and container opening: 0.75 = faster, 1.0 = normal, "
-                            .. "2.0 = slower. Ignored while Fast Mode is on (General).",
-                        min = 0.75,
-                        max = 2.0,
-                        step = 0.05,
-                        order = 1,
-                        disabled = function()
-                            local config = JustQuest.Core.GetModule("Config")
-                            return config and config.Get(nil, "fastMode") and true or false
-                        end,
-                        get = CreateAccessor("advanced", "timingMultiplier").get,
-                        set = CreateAccessor("advanced", "timingMultiplier").set,
-                    },
-                    chainDepth = {
-                        type = "range",
-                        name = "Maximum Chain Depth",
-                        desc = "Max number of chained gossip selections before halt.",
-                        min = 1, 
-                        max = 15, 
-                        step = 1,
-                        order = 2,
-                        get = CreateAccessor("advanced", "chainDepth").get,
-                        set = CreateAccessor("advanced", "chainDepth").set,
-                    },
-                }
-            }
         }
     }
+end
+
+-- ============================================================
+-- Basic and Advanced Settings
+-- ============================================================
+
+-- With Show Advanced Settings off (account-wide, off by default) only the controls named in
+-- BASIC show; every other control, a new one included, is advanced until it is listed here.
+-- Tiers only hide: nothing moves and no saved value changes. Notes follow the controls
+-- beside them. Profiles are untiered. Paths are option keys from the page down.
+local BASIC = {}
+for _, path in ipairs({
+    "general.coreSettings.enabled", "general.coreSettings.automationToggle",
+    "general.coreSettings.fastMode", "general.coreSettings.skipCinematics",
+    "general.coreSettings.showAdvanced",
+    "quests.rewards.autoReward",
+    "gossip.aggressive",
+    "containers.settings.enabled",
+    "instances.delves.powers.autoAcceptPower",
+}) do
+    BASIC[path] = true
+end
+
+local UNTIERED_PAGES = { profiles = true }
+
+local function ShowingAdvanced()
+    local config = JustQuest.Core.GetModule("Config")
+    return config ~= nil and config.GetGlobal("showAdvanced") == true
+end
+
+-- Headers and plain notes follow the controls beside them; a description named in BASIC or
+-- drawing its own widget is a control.
+local function IsFollower(path, node)
+    if node.type == "header" then return true end
+    return node.type == "description" and not node.dialogControl and not BASIC[path]
+end
+
+local function SortedKeys(args)
+    local keys = {}
+    for k, v in pairs(args) do
+        if type(v) == "table" then keys[#keys + 1] = k end
+    end
+    table.sort(keys, function(a, b)
+        local oa, ob = args[a].order, args[b].order
+        oa = type(oa) == "number" and oa or 100
+        ob = type(ob) == "number" and ob or 100
+        if oa ~= ob then return oa < ob end
+        return tostring(a) < tostring(b)
+    end)
+    return keys
+end
+
+local function HideUnlessAdvanced(node)
+    local own = node.hidden
+    node.hidden = function(info, ...)
+        if not ShowingAdvanced() then return true end
+        if type(own) == "function" then return own(info, ...) end
+        return own
+    end
+end
+
+local function AllHidden(controls, info, ...)
+    for _, c in ipairs(controls) do
+        local h = c.hidden
+        if type(h) == "function" then h = h(info, ...) end
+        if not h then return false end
+    end
+    return true
+end
+
+-- A basic group or a plain note can still be left with nothing to show when the controls'
+-- own rules hide every basic control it holds. With the switch off it then hides too,
+-- instead of showing an empty box or a stray line. A note with its own hidden rule already
+-- decides for itself.
+local function HideWhenEmpty(node, controls)
+    if #controls == 0 then return end
+    local own = node.hidden
+    if node.type ~= "group" and own ~= nil then return end
+    node.hidden = function(info, ...)
+        if not ShowingAdvanced() and AllHidden(controls, info, ...) then return true end
+        if type(own) == "function" then return own(info, ...) end
+        return own
+    end
+end
+
+-- Marks every node under args basic or not and wraps the hidden of each that is not.
+-- Returns whether any control under args is basic, and those basic controls.
+local function Tier(args, prefix)
+    local keys = SortedKeys(args)
+    local basic, owned = {}, {}
+    local anyBasic = false
+    local pageControls = {}
+    -- Controls and groups first: their tier is their own.
+    for _, k in ipairs(keys) do
+        local node = args[k]
+        if node.type == "group" then
+            basic[k], owned[k] = Tier(node.args or {}, prefix .. k .. ".")
+        elseif not IsFollower(prefix .. k, node) then
+            basic[k] = BASIC[prefix .. k] == true
+            owned[k] = basic[k] and { node } or {}
+        end
+        if basic[k] then anyBasic = true end
+    end
+    for _, k in ipairs(keys) do
+        for _, c in ipairs(owned[k] or {}) do pageControls[#pageControls + 1] = c end
+    end
+    -- Headers and notes follow their segment (header to header); a segment with no
+    -- controls follows the whole level.
+    local i = 1
+    while i <= #keys do
+        local j, segmentBasic, hasControl = i, false, false
+        local segmentControls = {}
+        repeat
+            local k = keys[j]
+            if basic[k] ~= nil then
+                hasControl = true
+                if basic[k] then segmentBasic = true end
+                for _, c in ipairs(owned[k]) do segmentControls[#segmentControls + 1] = c end
+            end
+            j = j + 1
+        until j > #keys or args[keys[j]].type == "header"
+        if not hasControl then segmentBasic, segmentControls = anyBasic, pageControls end
+        for n = i, j - 1 do
+            local k = keys[n]
+            if basic[k] == nil then
+                basic[k] = segmentBasic
+                HideWhenEmpty(args[k], segmentControls)
+            end
+        end
+        i = j
+    end
+    for _, k in ipairs(keys) do
+        local node = args[k]
+        if not basic[k] then
+            HideUnlessAdvanced(node)
+        elseif node.type == "group" then
+            HideWhenEmpty(node, owned[k])
+        end
+    end
+    return anyBasic, pageControls
+end
+
+-- A page with no basic control hides entirely. Its own Settings category still opens it
+-- (a page's own hidden flag is never checked there), so it says where its options went.
+local function ApplyTiers(pages)
+    for page, node in pairs(pages) do
+        if not UNTIERED_PAGES[page] and type(node) == "table" and node.args then
+            if not Tier(node.args, page .. ".") then
+                HideUnlessAdvanced(node)
+                node.args.advancedHint = {
+                    type = "description",
+                    order = 0,
+                    fontSize = "medium",
+                    name = "These options are advanced. Tick " .. EM .. "Show Advanced Settings|r "
+                        .. "on the main JustQuest page to see them.",
+                    hidden = ShowingAdvanced,
+                }
+            end
+        end
+    end
 end
 
 -- ============================================================
@@ -1390,6 +1509,7 @@ local function BuildOptionsTable()
     }
     options.args.general.name = "General"
     options.args.general.order = 0
+    ApplyTiers(options.args)
     
     -- Add profiles if AceDB is available
     local config = JustQuest.Core.GetModule("Config")
@@ -1416,7 +1536,10 @@ end
 local function EnsureRegistered()
     if not uiCache.registered and ACR then
         ACR:RegisterOptionsTable("JustQuest", BuildOptionsTable())
-        ACR:RegisterOptionsTable("JustQuest-Landing", CreateLandingOptions())
+        -- The AddOns-list landing panel is the General page, tiered the same way.
+        local landing = CreateLandingOptions()
+        ApplyTiers({ general = landing })
+        ACR:RegisterOptionsTable("JustQuest-Landing", landing)
         uiCache.registered = true
     end
 
