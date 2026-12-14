@@ -170,28 +170,6 @@ local function CreateLandingOptions()
                         get = CreateAccessor(nil, "automationSummary").get,
                         set = CreateAccessor(nil, "automationSummary").set,
                     },
-                    -- Basic/advanced switch (ApplyTiers). Saved for the whole account, not the
-                    -- profile, so a profile copy or reset never changes how the panel looks.
-                    showAdvanced = {
-                        type = "toggle",
-                        name = "Show Advanced Settings",
-                        desc = "Show every option on every page. Off: only the main switches show. "
-                            .. "Hidden options keep working as you set them.",
-                        width = "full",
-                        order = 6,
-                        disabled = false,
-                        get = function()
-                            local config = JustQuest.Core.GetModule("Config")
-                            return config ~= nil and config.GetGlobal("showAdvanced") == true
-                        end,
-                        set = function(_, value)
-                            local config = JustQuest.Core.GetModule("Config")
-                            if config then config.SetGlobal("showAdvanced", value or nil) end
-                            if ACR then
-                                ACR:NotifyChange("JustQuest")
-                            end
-                        end,
-                    },
                 }
             },
             -- The one switch for each other page's automation, so with Show Advanced Settings
@@ -1357,7 +1335,6 @@ local BASIC = {}
 for _, path in ipairs({
     "general.coreSettings.enabled", "general.coreSettings.automationToggle",
     "general.coreSettings.fastMode", "general.coreSettings.skipCinematics",
-    "general.coreSettings.showAdvanced",
     "general.automation.autoReward", "general.automation.aggressive",
     "general.automation.autoOpenContainers", "general.automation.autoAcceptPower",
 }) do
@@ -1502,6 +1479,29 @@ local function BuildOptionsTable()
         name = "JustQuest",
         childGroups = "tab",
         args = {
+            -- Basic/advanced switch (ApplyTiers). It changes the panel, not JustQuest, so it sits
+            -- at the root, which Ace draws above the tabs. Saved for the whole account, not the
+            -- profile, so a profile copy or reset never changes how the panel looks.
+            showAdvanced = {
+                type = "toggle",
+                name = "Show Advanced Settings",
+                desc = "Show every option on every page. Off: only the main switches show. "
+                    .. "Hidden options keep working as you set them.",
+                width = "full",
+                order = 0,
+                disabled = false,
+                get = function()
+                    local config = JustQuest.Core.GetModule("Config")
+                    return config ~= nil and config.GetGlobal("showAdvanced") == true
+                end,
+                set = function(_, value)
+                    local config = JustQuest.Core.GetModule("Config")
+                    if config then config.SetGlobal("showAdvanced", value or nil) end
+                    if ACR then
+                        ACR:NotifyChange("JustQuest")
+                    end
+                end,
+            },
             general = CreateLandingOptions(),
             instances = CreateInstanceOptions(),
             quests = CreateQuestOptions(),

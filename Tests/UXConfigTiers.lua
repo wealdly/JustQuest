@@ -59,7 +59,7 @@ end
 local BASIC = {
     "general.coreSettings.enabled", "general.coreSettings.automationToggle",
     "general.coreSettings.fastMode", "general.coreSettings.skipCinematics",
-    "general.coreSettings.showAdvanced", "general.intro",
+    "showAdvanced", "general.intro",
     "general.automation.autoReward", "general.automation.aggressive",
     "general.automation.autoOpenContainers", "general.automation.autoAcceptPower",
 }
@@ -119,10 +119,14 @@ do
 end
 
 -- Ticking Show Advanced Settings shows everything, saved account-wide, and changes no setting.
+-- It changes the panel, not JustQuest, so it sits above the tabs, apart from the settings.
 do
     local c = Context()
     local options = c["JustQuest"]
-    local toggle = options.args.general.args.coreSettings.args.showAdvanced
+    Equal(options.args.general.args.coreSettings.args.showAdvanced, nil, "not among the General settings")
+    local toggle = options.args.showAdvanced
+    Equal(toggle.type, "toggle", "drawn above the tabs")
+    Equal(toggle.width, "full", "on a line of its own")
     Equal(toggle.get(), false, "off by default")
     Equal(toggle.disabled, false, "usable while JustQuest is off")
     toggle.set({}, true)
