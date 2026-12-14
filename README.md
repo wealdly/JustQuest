@@ -114,11 +114,11 @@ JustQuest sticks to quests and NPCs. These separate addons cover the rest, and e
 
 ## Configuration
 
-Options are available via `/jq config` or the WoW AddOns settings panel. The main
-**JustQuest** page is a short overview with the master switches and the main automation
-switches (rewards, gossip, containers, delve powers); each category below opens from the
-AddOns list. Until you tick **Show Advanced Settings** on the main page, only the main page's
-switches show; hidden options keep working as you set them.
+Options are available via `/jq config` or the WoW AddOns settings panel, on one page with
+tabs. The **General** tab is a short overview with the master switches and the main automation
+switches (rewards, gossip, containers, delve powers). Until you tick **Show Advanced Settings**
+there, only the General and Profiles tabs show; the tabs below appear once it is ticked, and hidden options
+keep working as you set them.
 
 | Section | Purpose |
 |---------|---------|

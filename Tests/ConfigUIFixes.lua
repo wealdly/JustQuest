@@ -94,18 +94,17 @@ do
     Equal(c.opened[1], "JustQuest", "standalone window without the Settings API")
 end
 
--- The Instances page is content WoW Forever doesn't have, and a page's own hidden flag
--- isn't honoured, so it is only registered on retail.
-do
-    local c = Context("ok")
+-- One Settings page with the pages as tabs: a Settings sub-page can't be hidden while the
+-- game runs, so in simple mode it would open empty; a hidden tab is simply not drawn.
+for _, forever in ipairs({ false, true }) do
+    local c = Context("ok", forever)
     c.ui.ShowConfig()
-    assert(c.pages["Instances"], "retail Settings has an Instances page")
-    assert(c.pages["Quests"] and c.pages["Containers"], "retail Settings has the other pages")
-
-    c = Context("ok", true)
-    c.ui.ShowConfig()
-    assert(not c.pages["Instances"], "no Instances page on WoW Forever")
-    assert(c.pages["Quests"] and c.pages["Containers"], "Forever Settings still has the other pages")
+    local count = 0
+    for _ in pairs(c.pages) do count = count + 1 end
+    Equal(count, 1, "one Settings page")
+    assert(c.pages["JustQuest"], "the JustQuest page")
+    Equal(c["JustQuest"].childGroups, "tab", "pages are tabs")
+    Equal(c["JustQuest-Landing"], nil, "no separate landing table")
 end
 
 print("PASS: blacklist page reads and resets through Config, /jq opens the Settings category with a safe fallback")

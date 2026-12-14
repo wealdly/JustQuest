@@ -64,8 +64,7 @@ end
 -- Option Builders
 -- ============================================================
 
--- Root landing panel: what the addon does plus the master switches. Everything
--- else lives in the category panels, so nothing renders twice.
+-- The General tab: what the addon does, the master switches and the basic automation.
 local function CreateLandingOptions()
     local version = C_AddOns and C_AddOns.GetAddOnMetadata
         and C_AddOns.GetAddOnMetadata(ADDON_NAME, "Version")
@@ -89,7 +88,7 @@ local function CreateLandingOptions()
                     "• Accepts and turns in quests\n" ..
                     "• Takes quest dialog options, and clicks through menus to reach quests with Aggressive Gossip on (off by default)\n" ..
                     "• Stops for real decisions: money or coded options, blacklisted keywords, forced menus\n\n" ..
-                    "Each JustQuest category in the AddOns list covers one area of automation. "
+                    "Each tab covers one area of automation. "
                     .. "Gear upgrade advice and party quest sharing are in the separate JustGear and "
                     .. "JustShare addons.",
             },
@@ -135,9 +134,18 @@ local function CreateLandingOptions()
                         type = "toggle",
                         name = "Fast Mode",
                         desc = "Halves automation delays, skips the pause between steps, and hides quest and NPC "
-                            .. "windows while they're handled. NPC chat with nothing to click is closed for you.",
+                            .. "windows while they're handled. NPC chat with nothing to click is closed for you, "
+                            .. "and containers open faster.",
                         width = "full",
                         order = 3,
+                        -- (it only speeds up quest, NPC and container automation: with all of
+                        -- them off there is nothing for it to do)
+                        disabled = function()
+                            if addonOff() then return true end
+                            local config = JustQuest.Core.GetModule("Config")
+                            return not (config.Get("quest", "enabled") or config.Get("gossip", "enabled")
+                                or config.Get("containers", "enabled"))
+                        end,
                         get = CreateAccessor(nil, "fastMode").get,
                         set = CreateAccessor(nil, "fastMode").set,
                     },
@@ -181,7 +189,6 @@ local function CreateLandingOptions()
                             if config then config.SetGlobal("showAdvanced", value or nil) end
                             if ACR then
                                 ACR:NotifyChange("JustQuest")
-                                ACR:NotifyChange("JustQuest-Landing")
                             end
                         end,
                     },
@@ -356,7 +363,7 @@ local function CreateInstanceOptions()
                         type = "description",
                         order = 1,
                         fontSize = "medium",
-                        name = "A delve power is offered one at a time, it's always worth taking, and there's nothing to decide - so it can be answered without weighing anything. Turn on Auto-Take Delve Powers on the main JustQuest page to have it taken for you.\n\n" ..
+                        name = "A delve power is offered one at a time, it's always worth taking, and there's nothing to decide - so it can be answered without weighing anything. Turn on Auto-Take Delve Powers on the General tab to have it taken for you.\n\n" ..
                                WARN .. "The difficulty picker is otherwise left alone entirely: JustQuest never touches a tier unless you turn on Auto-Select Tier (under Show Advanced Settings).|r",
                     },
 
@@ -816,7 +823,7 @@ local function CreateGossipOptions()
                 order = 1,
                 fontSize = "medium",
                 name = "How gossip menus are handled when you talk to NPCs. Aggressive Gossip is on the "
-                    .. "main JustQuest page.",
+                    .. "General tab.",
             },
 
             rules = {
@@ -1041,7 +1048,7 @@ local function CreateContainerOptions()
                 order = 1,
                 fontSize = "medium",
                 name = "Which containers in your bags are opened for you, using the choices and lists below. "
-                    .. "Turn on Auto-Open Containers on the main JustQuest page to start.",
+                    .. "Turn on Auto-Open Containers on the General tab to start.",
             },
 
             settings = {
@@ -1476,22 +1483,11 @@ local function Tier(args, prefix)
     return anyBasic, pageControls
 end
 
--- A page with no basic control hides entirely. Its own Settings category still opens it
--- (a page's own hidden flag is never checked there), so it says where its options went.
+-- A page with no basic control hides entirely (its tab is not drawn).
 local function ApplyTiers(pages)
     for page, node in pairs(pages) do
         if not UNTIERED_PAGES[page] and type(node) == "table" and node.args then
-            if not Tier(node.args, page .. ".") then
-                HideUnlessAdvanced(node)
-                node.args.advancedHint = {
-                    type = "description",
-                    order = 0,
-                    fontSize = "medium",
-                    name = "These options are advanced. Tick " .. EM .. "Show Advanced Settings|r "
-                        .. "on the main JustQuest page to see them.",
-                    hidden = ShowingAdvanced,
-                }
-            end
+            if not Tier(node.args, page .. ".") then HideUnlessAdvanced(node) end
         end
     end
 end
@@ -1504,9 +1500,8 @@ local function BuildOptionsTable()
     local options = {
         type = "group",
         name = "JustQuest",
+        childGroups = "tab",
         args = {
-            -- The master switches only have their own panel in the AddOns list, so
-            -- the standalone window needs them too.
             general = CreateLandingOptions(),
             instances = CreateInstanceOptions(),
             quests = CreateQuestOptions(),
@@ -1544,33 +1539,14 @@ end
 local function EnsureRegistered()
     if not uiCache.registered and ACR then
         ACR:RegisterOptionsTable("JustQuest", BuildOptionsTable())
-        -- The AddOns-list landing panel is the General page, tiered the same way.
-        local landing = CreateLandingOptions()
-        ApplyTiers({ general = landing })
-        ACR:RegisterOptionsTable("JustQuest-Landing", landing)
         uiCache.registered = true
     end
 
     if not uiCache.addedToBlizz and ACD and uiCache.registered then
-        -- The root panel is a slim landing page (overview + master switches); each
-        -- category is its own child panel, so nothing renders twice.
-        uiCache.blizzFrames["JustQuest"] = ACD:AddToBlizOptions("JustQuest-Landing", "JustQuest")
-        uiCache.blizzFrames["JustQuest-Quests"] = ACD:AddToBlizOptions("JustQuest", "Quests", "JustQuest", "quests")
-        uiCache.blizzFrames["JustQuest-Gossip"] = ACD:AddToBlizOptions("JustQuest", "NPCs", "JustQuest", "gossip")
-        -- A panel's own group "hidden" flag is never checked for the page it opens, so the
-        -- Instances page (content WoW Forever doesn't have) is left out there instead.
-        if not JustQuest.Constants.IS_FOREVER then
-            uiCache.blizzFrames["JustQuest-Instances"] = ACD:AddToBlizOptions("JustQuest", "Instances", "JustQuest", "instances")
-        end
-        uiCache.blizzFrames["JustQuest-Containers"] = ACD:AddToBlizOptions("JustQuest", "Containers", "JustQuest", "containers")
-        uiCache.blizzFrames["JustQuest-Advanced"] = ACD:AddToBlizOptions("JustQuest", "Advanced", "JustQuest", "advanced")
-
-        -- Add profiles panel if available
-        local config = JustQuest.Core.GetModule("Config")
-        local db = config and config.GetDatabase()
-        if db and LibStub and LibStub("AceDBOptions-3.0", true) then
-            uiCache.blizzFrames["JustQuest-Profiles"] = ACD:AddToBlizOptions("JustQuest", "Profiles", "JustQuest", "profiles")
-        end
+        -- One Settings page with the pages as tabs. A Settings sub-page can't be hidden while
+        -- the game runs, so with Show Advanced Settings off it would open empty; a hidden tab
+        -- is simply not drawn.
+        uiCache.blizzFrames["JustQuest"] = ACD:AddToBlizOptions("JustQuest", "JustQuest")
 
         uiCache.addedToBlizz = true
     end

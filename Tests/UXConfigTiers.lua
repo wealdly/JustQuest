@@ -85,11 +85,9 @@ do
     local options = c["JustQuest"]
     for _, path in ipairs(BASIC) do Equal(Visible(options, path), true, path.." shown") end
     for _, path in ipairs(ADVANCED) do Equal(Visible(options, path), false, path.." hidden") end
-    -- A Blizzard Settings page opens whatever its group's hidden flag says, so each one
-    -- without basic settings says where its settings went.
     for _, page in ipairs(ADVANCED_PAGES) do
         Equal(Visible(options, page), false, page.." page hidden")
-        Equal(Visible(options.args[page], "advancedHint"), true, page..": the empty page says how to see it")
+        Equal(options.args[page].args.advancedHint, nil, page..": no placeholder text")
     end
     Equal(Visible(options.args.advanced, "debugMode"), false, "and shows nothing else")
     -- The moved controls keep their own rules.
@@ -118,14 +116,6 @@ do
     c.global.showAdvanced = true
     Equal(Visible(options, "containers.settings.questLootStatus"), true, "shown with advanced")
     c.global.showAdvanced = nil
-    -- The AddOns-list landing page is the same General page.
-    local landing = c["JustQuest-Landing"]
-    Equal(Visible(landing, "coreSettings.fastMode"), true, "landing: Fast Mode shown")
-    Equal(Visible(landing, "coreSettings.showAdvanced"), true, "landing: the switch shown")
-    Equal(Visible(landing, "coreSettings.automationSummary"), false, "landing: summary hidden")
-    for _, key in ipairs({ "autoReward", "aggressive", "autoOpenContainers", "autoAcceptPower" }) do
-        Equal(Visible(landing, "automation."..key), true, "landing: "..key.." shown")
-    end
 end
 
 -- Ticking Show Advanced Settings shows everything, saved account-wide, and changes no setting.
@@ -138,13 +128,10 @@ do
     toggle.set({}, true)
     Equal(c.global.showAdvanced, true, "saved for the account")
     Equal(next(c.stored), nil, "no profile setting written")
-    Equal(c.notified["JustQuest"] and c.notified["JustQuest-Landing"], true, "both panels redrawn")
+    Equal(c.notified["JustQuest"], true, "panel redrawn")
     for _, path in ipairs(BASIC) do Equal(Visible(options, path), true, path.." shown") end
     for _, path in ipairs(ADVANCED) do Equal(Visible(options, path), true, path.." shown when advanced") end
-    for _, page in ipairs(ADVANCED_PAGES) do
-        Equal(Visible(options.args[page], "advancedHint"), false, page..": no hint once the page has its settings")
-    end
-    Equal(Visible(c["JustQuest-Landing"], "coreSettings.automationSummary"), true, "landing follows")
+    for _, page in ipairs(ADVANCED_PAGES) do Equal(Visible(options, page), true, page.." page shown") end
     toggle.set({}, false)
     Equal(c.global.showAdvanced, nil, "off clears the saved value")
 end
@@ -165,7 +152,6 @@ do
     local c = Context(true)
     Equal(Visible(c["JustQuest"], "instances"), false, "Forever: no Instances page")
     Equal(Visible(c["JustQuest"], "general.automation.autoAcceptPower"), false, "Forever: no delve switch")
-    Equal(Visible(c["JustQuest-Landing"], "automation.autoAcceptPower"), false, "Forever: none on the landing")
     Equal(Visible(c["JustQuest"], "general.automation.autoReward"), true, "Forever: the rest show")
     c.global.showAdvanced = true
     Equal(Visible(c["JustQuest"], "instances"), false, "Forever: no Instances page with advanced")

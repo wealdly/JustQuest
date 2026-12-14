@@ -58,6 +58,7 @@ do
     local c = Context()
     local landing = c.args.general.args
     c.stored[".enabled"] = true
+    c.stored["quest.enabled"], c.stored["gossip.enabled"] = true, true
     Equal(landing.offNotice.hidden(), true, "no off notice while enabled")
     Equal(Disabled(landing.coreSettings, "fastMode"), false, "Fast Mode usable while enabled")
     c.stored[".enabled"] = false
@@ -66,6 +67,21 @@ do
         Equal(Disabled(landing.coreSettings, key), true, key.." greyed out while disabled")
     end
     Equal(Disabled(landing.coreSettings, "enabled"), false, "the master switch itself stays usable")
+end
+
+-- Fast Mode speeds up quest, NPC and container automation, so it greys out only when all
+-- three are off and it would do nothing.
+do
+    local c = Context()
+    local core = c.args.general.args.coreSettings
+    c.stored[".enabled"] = true
+    c.stored["quest.enabled"], c.stored["gossip.enabled"], c.stored["containers.enabled"] = false, false, false
+    Equal(Disabled(core, "fastMode"), true, "Fast Mode greyed with nothing to speed up")
+    c.stored["containers.enabled"] = true
+    Equal(Disabled(core, "fastMode"), false, "Fast Mode usable for containers alone")
+    c.stored["containers.enabled"], c.stored["quest.enabled"] = false, true
+    Equal(Disabled(core, "fastMode"), false, "Fast Mode usable for quests")
+    assert(core.args.fastMode.desc:find("container", 1, true), "its tooltip mentions containers")
 end
 
 -- Quest options are split into accept filters, quest starters and party.
