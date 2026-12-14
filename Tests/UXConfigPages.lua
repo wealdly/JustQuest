@@ -109,10 +109,11 @@ do
     local settings = c.args.containers.args.settings
     local s = settings.args
     Equal(s.mode.name, "What to Open")
-    assert(s.enabled.order < s.mode.order and s.mode.order < s.openQuestLoot.order, "control order")
+    assert(s.mode.order < s.openQuestLoot.order, "control order")
     c.stored["containers.enabled"] = false
     Equal(Disabled(settings, "mode"), true, "mode greyed out while off")
-    Equal(Disabled(settings, "enabled"), false, "the containers switch itself stays usable")
+    Equal(not Disabled(c.args.general.args.automation, "autoOpenContainers"), true,
+        "the containers switch on General stays usable")
     Equal(s.openQuestLoot.disabled(), true, "quest loot greyed out while off")
     c.stored["containers.enabled"] = true
     c.stored["containers.mode"] = "safe"
@@ -144,11 +145,11 @@ end
 -- The gear-reward note says what really ranks gear: on Retail, JustGear's own stat weights or the
 -- Pawn scale the player chose, with effects it can't value left to the player.
 do
-    local note = Context(false, { JustGear = {} }).args.quests.args.rewards.args.gearScoring
+    local note = Context(false, { JustGear = {} }).args.general.args.automation.args.gearScoring
     assert(note.name():find("Gear rewards are compared by JustGear (its own stat weights, or your "
         .. "Pawn scale if you chose Pawn). Effects it can't value are left to you.|r", 1, true),
         "Retail with JustGear names both scorers")
-    note = Context(true, { JustGear = {} }).args.quests.args.rewards.args.gearScoring
+    note = Context(true, { JustGear = {} }).args.general.args.automation.args.gearScoring
     assert(note.name():find("JustGear", 1, true), "Forever with JustGear names JustGear")
 end
 

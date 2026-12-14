@@ -60,14 +60,16 @@ local BASIC = {
     "general.coreSettings.enabled", "general.coreSettings.automationToggle",
     "general.coreSettings.fastMode", "general.coreSettings.skipCinematics",
     "general.coreSettings.showAdvanced", "general.intro",
-    "quests.rewards.autoReward", "quests.intro",
-    "gossip.aggressive", "gossip.intro",
-    "containers.settings.enabled", "containers.intro",
-    "instances.delves.powers.autoAcceptPower",
+    "general.automation.autoReward", "general.automation.aggressive",
+    "general.automation.autoOpenContainers", "general.automation.autoAcceptPower",
 }
+
+-- Each of these pages holds only advanced settings, so it hides whole in simple mode.
+local ADVANCED_PAGES = { "quests", "gossip", "containers", "instances", "advanced" }
 
 local ADVANCED = {
     "general.coreSettings.automationSummary",
+    "quests.intro", "gossip.intro", "containers.intro", "instances.delves.powers",
     "quests.questTypes", "quests.questStarters", "quests.party", "quests.blockedQuests",
     "quests.currencyWhitelist", "quests.rewards.simpleRewardMode",
     "gossip.rules",
@@ -83,10 +85,32 @@ do
     local options = c["JustQuest"]
     for _, path in ipairs(BASIC) do Equal(Visible(options, path), true, path.." shown") end
     for _, path in ipairs(ADVANCED) do Equal(Visible(options, path), false, path.." hidden") end
-    -- The Blizzard Settings page for Advanced opens whatever its group's hidden flag says,
-    -- so it says where its settings went.
-    Equal(Visible(options.args.advanced, "advancedHint"), true, "the empty page says how to see it")
+    -- A Blizzard Settings page opens whatever its group's hidden flag says, so each one
+    -- without basic settings says where its settings went.
+    for _, page in ipairs(ADVANCED_PAGES) do
+        Equal(Visible(options, page), false, page.." page hidden")
+        Equal(Visible(options.args[page], "advancedHint"), true, page..": the empty page says how to see it")
+    end
     Equal(Visible(options.args.advanced, "debugMode"), false, "and shows nothing else")
+    -- The moved controls keep their own rules.
+    local auto = options.args.general.args.automation.args
+    c.stored["containers.enabled"] = false
+    Equal(auto.autoOpenContainers.get(), false, "containers switch reads the same saved value")
+    auto.autoOpenContainers.set({}, true)
+    Equal(c.stored["containers.enabled"], true, "and writes it")
+    auto.autoReward.set({}, true)
+    Equal(c.stored["quest.autoReward"], true, "rewards switch writes the same saved value")
+    auto.aggressive.set({}, true)
+    Equal(c.stored["gossip.aggressive"], true, "gossip switch writes the same saved value")
+    auto.autoAcceptPower.set({}, true)
+    Equal(c.stored["delve.autoAcceptPower"], true, "delve switch writes the same saved value")
+    Equal(Visible(options, "general.automation.gearScoring"), true, "gear note beside Auto-Select Rewards")
+    c.stored["quest.autoReward"] = false
+    Equal(Visible(options, "general.automation.gearScoring"), false, "gear note only while rewards are picked")
+    Equal(options.args.quests.args.rewards.args.autoReward, nil, "no second rewards switch")
+    Equal(options.args.gossip.args.aggressive, nil, "no second gossip switch")
+    Equal(options.args.containers.args.settings.args.enabled, nil, "no second containers switch")
+    Equal(options.args.instances.args.delves.args.powers.args.autoAcceptPower, nil, "no second delve switch")
     -- The quest-loot status line speaks of Required Quest-Loot Containers, an advanced option.
     c.stored["containers.enabled"], c.stored["containers.mode"] = true, "safe"
     c.stored["containers.openQuestLoot"] = true
@@ -99,6 +123,9 @@ do
     Equal(Visible(landing, "coreSettings.fastMode"), true, "landing: Fast Mode shown")
     Equal(Visible(landing, "coreSettings.showAdvanced"), true, "landing: the switch shown")
     Equal(Visible(landing, "coreSettings.automationSummary"), false, "landing: summary hidden")
+    for _, key in ipairs({ "autoReward", "aggressive", "autoOpenContainers", "autoAcceptPower" }) do
+        Equal(Visible(landing, "automation."..key), true, "landing: "..key.." shown")
+    end
 end
 
 -- Ticking Show Advanced Settings shows everything, saved account-wide, and changes no setting.
@@ -114,7 +141,9 @@ do
     Equal(c.notified["JustQuest"] and c.notified["JustQuest-Landing"], true, "both panels redrawn")
     for _, path in ipairs(BASIC) do Equal(Visible(options, path), true, path.." shown") end
     for _, path in ipairs(ADVANCED) do Equal(Visible(options, path), true, path.." shown when advanced") end
-    Equal(Visible(options.args.advanced, "advancedHint"), false, "no hint once the page has its settings")
+    for _, page in ipairs(ADVANCED_PAGES) do
+        Equal(Visible(options.args[page], "advancedHint"), false, page..": no hint once the page has its settings")
+    end
     Equal(Visible(c["JustQuest-Landing"], "coreSettings.automationSummary"), true, "landing follows")
     toggle.set({}, false)
     Equal(c.global.showAdvanced, nil, "off clears the saved value")
@@ -128,15 +157,19 @@ do
     c.stored[".enabled"] = true
     Equal(Visible(options, "general.offNotice"), false, "off notice keeps its own rule")
     c.stored["quest.autoReward"] = false
-    Equal(Visible(options, "quests.rewards.gearScoring"), false, "gear note keeps its own rule")
+    Equal(Visible(options, "general.automation.gearScoring"), false, "gear note keeps its own rule")
 end
 
 -- WoW Forever has no Instances content: the page stays hidden either way.
 do
     local c = Context(true)
     Equal(Visible(c["JustQuest"], "instances"), false, "Forever: no Instances page")
+    Equal(Visible(c["JustQuest"], "general.automation.autoAcceptPower"), false, "Forever: no delve switch")
+    Equal(Visible(c["JustQuest-Landing"], "automation.autoAcceptPower"), false, "Forever: none on the landing")
+    Equal(Visible(c["JustQuest"], "general.automation.autoReward"), true, "Forever: the rest show")
     c.global.showAdvanced = true
     Equal(Visible(c["JustQuest"], "instances"), false, "Forever: no Instances page with advanced")
+    Equal(Visible(c["JustQuest"], "general.automation.autoAcceptPower"), false, "Forever: no delve switch with advanced")
 end
 
 -- Removed settings have no controls; one toggle covers every quest starter.
@@ -153,4 +186,4 @@ do
         "the merged toggle says what it covers")
 end
 
-print("PASS: basic and advanced settings tiers, Forever Instances, merged quest-starter toggle")
+print("PASS: basic and advanced settings tiers, basic switches on General, Forever Instances, merged quest-starter toggle")

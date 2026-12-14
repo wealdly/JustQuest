@@ -187,6 +187,101 @@ local function CreateLandingOptions()
                     },
                 }
             },
+            -- The one switch for each other page's automation, so with Show Advanced Settings
+            -- off this page holds every basic option and the other pages hide.
+            automation = {
+                type = "group",
+                name = "Automation",
+                inline = true,
+                order = 2.5,
+                args = {
+                    autoReward = {
+                        type = "toggle",
+                        name = "Auto-Select Rewards",
+                        desc = "On: when a quest offers a choice of reward, JustQuest picks the best gear "
+                            .. "upgrade, or otherwise the item that sells for the most. Recipes, books, profession "
+                            .. "items, collectibles, currencies and any choice it isn't sure about are still left "
+                            .. "for you to pick.\n\n"
+                            .. "Off (default): quests that offer a choice of reward stop at the reward window so "
+                            .. "you can pick. Quests with only one reward, or no reward choice, are still turned "
+                            .. "in automatically.",
+                        width = "full",
+                        order = 1,
+                        get = CreateAccessor("quest", "autoReward").get,
+                        set = CreateAccessor("quest", "autoReward").set,
+                    },
+                    gearScoring = {
+                        type = "description",
+                        -- Which scorer ranks gear rewards: JustGear when it is loaded, else what this
+                        -- addon does alone (item level on Retail, the player's pick on WoW Forever).
+                        -- On Retail JustGear scores with its own weights or the Pawn scale the player
+                        -- chose; RewardEngine falls back to item level when it has no opinion.
+                        name = function()
+                            if rawget(_G, "JustGear") then
+                                if JustQuest.Constants.IS_FOREVER then
+                                    return MUTED .. "Gear rewards are compared by JustGear.|r"
+                                end
+                                return MUTED .. "Gear rewards are compared by JustGear (its own stat weights, "
+                                    .. "or your Pawn scale if you chose Pawn). Effects it can't value are left to you.|r"
+                            end
+                            if JustQuest.Constants.IS_FOREVER then
+                                return MUTED .. "Gear rewards are left for you to pick. "
+                                    .. "Install JustGear to have them compared for you.|r"
+                            end
+                            return MUTED .. "Gear rewards are compared by item level. "
+                                .. "Install JustGear to compare them by stat weights (Pawn).|r"
+                        end,
+                        order = 2,
+                        fontSize = "small",
+                        hidden = function()
+                            local config = JustQuest.Core.GetModule("Config")
+                            return not (config and config.Get("quest", "autoReward"))
+                        end,
+                    },
+                    aggressive = {
+                        type = "toggle",
+                        name = "Aggressive Gossip",
+                        desc = "Clicks through NPC chat to reach quests. It uses a vendor, trainer or flight master first, "
+                            .. "otherwise it follows one conversation branch looking for a quest. Inside an instance "
+                            .. "while grouped it doesn't explore conversation options, so it doesn't start an encounter "
+                            .. "by guessing.\n\n"
+                            .. "Still safe: options that cost money or need a typed code stop for you (the server intercepts "
+                            .. "them), a menu containing a blacklisted option is left for you, and holding Shift/Ctrl/Alt "
+                            .. "lets you read a menu manually.\n\n" ..
+                               "Off by default: only quest-indicated dialog and single Blizzard-service steps are automated; other menus are left for you.",
+                        width = "full",
+                        order = 3,
+                        get = function()
+                            local config = JustQuest.Core.GetModule("Config")
+                            return config ~= nil and config.Get("gossip", "aggressive") == true
+                        end,
+                        set = function(info, value)
+                            local config = JustQuest.Core.GetModule("Config")
+                            if config then config.Set("gossip", "aggressive", value) end
+                        end,
+                    },
+                    autoOpenContainers = {
+                        type = "toggle",
+                        name = "Auto-Open Containers",
+                        desc = "Auto-open containers allowed by What to Open and your lists (under Show Advanced Settings).",
+                        width = "full",
+                        order = 4,
+                        get = CreateAccessor("containers", "enabled").get,
+                        set = CreateAccessor("containers", "enabled").set,
+                    },
+                    autoAcceptPower = {
+                        type = "toggle",
+                        name = "Auto-Take Delve Powers",
+                        desc = "Take the delve power automatically instead of being asked for a click you were always going to make.",
+                        width = "full",
+                        order = 5,
+                        -- (delves are absent from WoW Forever)
+                        hidden = JustQuest.Constants.IS_FOREVER,
+                        get = CreateAccessor("delve", "autoAcceptPower").get,
+                        set = CreateAccessor("delve", "autoAcceptPower").set,
+                    },
+                },
+            },
             versionText = version and {
                 type = "description",
                 order = 3,
@@ -261,7 +356,7 @@ local function CreateInstanceOptions()
                         type = "description",
                         order = 1,
                         fontSize = "medium",
-                        name = "A delve power is offered one at a time, it's always worth taking, and there's nothing to decide - so it can be answered without weighing anything.\n\n" ..
+                        name = "A delve power is offered one at a time, it's always worth taking, and there's nothing to decide - so it can be answered without weighing anything. Turn on Auto-Take Delve Powers on the main JustQuest page to have it taken for you.\n\n" ..
                                WARN .. "The difficulty picker is otherwise left alone entirely: JustQuest never touches a tier unless you turn on Auto-Select Tier (under Show Advanced Settings).|r",
                     },
 
@@ -271,15 +366,6 @@ local function CreateInstanceOptions()
                         inline = true,
                         order = 2,
                         args = {
-                            autoAcceptPower = {
-                                type = "toggle",
-                                name = "Auto-Take Powers",
-                                desc = "Take the delve power automatically instead of being asked for a click you were always going to make.",
-                                width = "full",
-                                order = 1,
-                                get = CreateAccessor("delve", "autoAcceptPower").get,
-                                set = CreateAccessor("delve", "autoAcceptPower").set,
-                            },
                             hidePowerFrame = {
                                 type = "toggle",
                                 name = "Hide The Power Pop-Up",
@@ -543,20 +629,6 @@ local function CreateQuestOptions()
                 inline = true,
                 order = 5,
                 args = {
-                    autoReward = {
-                        type = "toggle",
-                        name = "Auto-Select Rewards",
-                        desc = "On: when a quest offers a choice of reward, JustQuest picks the best gear "
-                            .. "upgrade, or otherwise the item that sells for the most. Recipes, books, profession "
-                            .. "items, collectibles, currencies and any choice it isn't sure about are still left "
-                            .. "for you to pick.\n\n"
-                            .. "Off (default): quests that offer a choice of reward stop at the reward window so "
-                            .. "you can pick. Quests with only one reward, or no reward choice, are still turned "
-                            .. "in automatically.",
-                        order = 1,
-                        get = CreateAccessor("quest", "autoReward").get,
-                        set = CreateAccessor("quest", "autoReward").set,
-                    },
                     simpleRewardMode = {
                         type = "toggle",
                         name = "Simple Reward Mode",
@@ -565,34 +637,6 @@ local function CreateQuestOptions()
                         get = CreateAccessor("quest", "simpleRewardMode").get,
                         set = CreateAccessor("quest", "simpleRewardMode").set,
                         disabled = function()
-                            local config = JustQuest.Core.GetModule("Config")
-                            return not (config and config.Get("quest", "autoReward"))
-                        end,
-                    },
-                    gearScoring = {
-                        type = "description",
-                        -- Which scorer ranks gear rewards: JustGear when it is loaded, else what this
-                        -- addon does alone (item level on Retail, the player's pick on WoW Forever).
-                        -- On Retail JustGear scores with its own weights or the Pawn scale the player
-                        -- chose; RewardEngine falls back to item level when it has no opinion.
-                        name = function()
-                            if rawget(_G, "JustGear") then
-                                if JustQuest.Constants.IS_FOREVER then
-                                    return MUTED .. "Gear rewards are compared by JustGear.|r"
-                                end
-                                return MUTED .. "Gear rewards are compared by JustGear (its own stat weights, "
-                                    .. "or your Pawn scale if you chose Pawn). Effects it can't value are left to you.|r"
-                            end
-                            if JustQuest.Constants.IS_FOREVER then
-                                return MUTED .. "Gear rewards are left for you to pick. "
-                                    .. "Install JustGear to have them compared for you.|r"
-                            end
-                            return MUTED .. "Gear rewards are compared by item level. "
-                                .. "Install JustGear to compare them by stat weights (Pawn).|r"
-                        end,
-                        order = 3,
-                        fontSize = "small",
-                        hidden = function()
                             local config = JustQuest.Core.GetModule("Config")
                             return not (config and config.Get("quest", "autoReward"))
                         end,
@@ -771,34 +815,10 @@ local function CreateGossipOptions()
                 type = "description",
                 order = 1,
                 fontSize = "medium",
-                name = "How gossip menus are handled when you talk to NPCs.",
+                name = "How gossip menus are handled when you talk to NPCs. Aggressive Gossip is on the "
+                    .. "main JustQuest page.",
             },
 
-            aggressive = {
-                type = "toggle",
-                name = "Aggressive Gossip",
-                desc = "Clicks through NPC chat to reach quests. It uses a vendor, trainer or flight master first, "
-                    .. "otherwise it follows one conversation branch looking for a quest. Inside an instance "
-                    .. "while grouped it doesn't explore conversation options, so it doesn't start an encounter "
-                    .. "by guessing.\n\n"
-                    .. "Still safe: options that cost money or need a typed code stop for you (the server intercepts "
-                    .. "them), a menu containing a blacklisted option is left for you, and holding Shift/Ctrl/Alt "
-                    .. "lets you read a menu manually.\n\n" ..
-                       "Off by default: only quest-indicated dialog and single Blizzard-service steps are automated; other menus are left for you.",
-                width = "full",
-                order = 2,
-                get = function()
-                    local config = JustQuest.Core.GetModule("Config")
-                    return config ~= nil and config.Get("gossip", "aggressive") == true
-                end,
-                set = function(info, value)
-                    local config = JustQuest.Core.GetModule("Config")
-                    if config then config.Set("gossip", "aggressive", value) end
-                end,
-            },
-            
-
-            
             rules = {
                 type = "group",
                 name = "NPC Rules (Whitelist & Blacklist)",
@@ -1020,7 +1040,8 @@ local function CreateContainerOptions()
                 type = "description",
                 order = 1,
                 fontSize = "medium",
-                name = "Opens containers sitting in your bags for you, using the choices and lists below.",
+                name = "Which containers in your bags are opened for you, using the choices and lists below. "
+                    .. "Turn on Auto-Open Containers on the main JustQuest page to start.",
             },
 
             settings = {
@@ -1028,18 +1049,10 @@ local function CreateContainerOptions()
                 name = "Settings",
                 inline = true,
                 order = 2,
-                -- Inherited by every control here; the master toggle opts out.
+                -- Inherited by every control here, so they grey out while Auto-Open Containers
+                -- (on the General page) is off.
                 disabled = containersOff,
                 args = {
-                    enabled = {
-                        type = "toggle",
-                        name = "Auto-Open Containers",
-                        desc = "Auto-open containers allowed by What to Open and your lists (under Show Advanced Settings).",
-                        order = 1,
-                        disabled = false,
-                        get = CreateAccessor("containers", "enabled").get,
-                        set = CreateAccessor("containers", "enabled").set,
-                    },
                     mode = {
                         type = "select",
                         name = "What to Open",
@@ -1081,10 +1094,7 @@ local function CreateContainerOptions()
                         end,
                         hidden = function()
                             if questLootOff() then return true end
-                            local config = JustQuest.Core.GetModule("Config")
-                            -- (the option it speaks of is an advanced one)
-                            if config.GetGlobal("showAdvanced") ~= true then return true end
-                            return not config.Get("containers", "openQuestLoot")
+                            return not JustQuest.Core.GetModule("Config").Get("containers", "openQuestLoot")
                         end,
                     },
                 }
@@ -1341,10 +1351,8 @@ for _, path in ipairs({
     "general.coreSettings.enabled", "general.coreSettings.automationToggle",
     "general.coreSettings.fastMode", "general.coreSettings.skipCinematics",
     "general.coreSettings.showAdvanced",
-    "quests.rewards.autoReward",
-    "gossip.aggressive",
-    "containers.settings.enabled",
-    "instances.delves.powers.autoAcceptPower",
+    "general.automation.autoReward", "general.automation.aggressive",
+    "general.automation.autoOpenContainers", "general.automation.autoAcceptPower",
 }) do
     BASIC[path] = true
 end
