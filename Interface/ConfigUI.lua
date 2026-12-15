@@ -1035,7 +1035,7 @@ local function CreateContainerOptions()
                 inline = true,
                 order = 2,
                 -- Inherited by every control here, so they grey out while Auto-Open Containers
-                -- (on the General page) is off.
+                -- (on the General tab) is off.
                 disabled = containersOff,
                 args = {
                     mode = {
@@ -1485,8 +1485,8 @@ local function BuildOptionsTable()
             showAdvanced = {
                 type = "toggle",
                 name = "Show Advanced Settings",
-                desc = "Show every option on every page. Off: only the main switches show. "
-                    .. "Hidden options keep working as you set them.",
+                desc = "Show every setting, including fine tuning. Settings you have changed keep "
+                    .. "working either way. Applies to your whole account.",
                 width = "full",
                 order = 0,
                 disabled = false,
