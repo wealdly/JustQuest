@@ -1,5 +1,5 @@
 ## Interface: 120107, 16001
-## Title: JustQuest
+## Title: JustQuest |cff00ff00v4.2.2|r
 ## Notes: Automates quest acceptance, turn-in, gossip selection, reward picking, and required quest-loot containers
 ## Author: wealdly
 ## Version: 4.2.2
