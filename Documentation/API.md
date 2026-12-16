@@ -53,8 +53,6 @@ version. AceDB keeps keys it has no default for, so leaving them alone is enough
 - JustGear `Core/Config.lua` (`Config.MigrateFromJustQuest`) deep-copies `profileKeys` and, per
   `profiles[name]`: `gearSwap` (all but `weightItemLevel`), `quest.usePawnScoring`,
   `quest.pawnUseLootSpec` and `enabled == false`.
-- JustPawn `JustPawn.lua` (`JustPawn.JustQuestHadItemLevel`) reads
-  `profiles[*].gearSwap.weightItemLevel`.
 
 ## Not read by JustQuest
 

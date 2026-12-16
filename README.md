@@ -87,7 +87,7 @@ JustQuest sticks to quests and NPCs. These separate addons cover the rest, and e
 
 - **JustGear** - gear upgrade advice and gear scoring (`/jgear`); JustQuest uses it to compare gear rewards
 - **JustShare** - shares your quests with your party (`/jshare`)
-- **JustPawn** - Pawn adjustments, including an option to weight item level
+- **JustPawn** - Pawn adjustments, including Item Level as a stat your Pawn scales can weight
 
 ## Installation
 
