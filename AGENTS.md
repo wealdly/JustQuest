@@ -52,7 +52,8 @@ Never weaken these without explicit maintainer approval. If unsure, halt and ask
   interaction) and `ValidateChainDepth` (`Constants.LIMITS.CHAIN_DEPTH`).
 - ForceGossip: a forced menu with several options gets no quest pick and no traverse.
 - Busy gating: SafetyEngine IDLE / BUSY. Start with `SetState`, end with `EndProcessing`.
-  Periodic recovery un-hides fast-mode (alpha 0) frames and resets stalls.
+  A hidden (alpha 0) dialog always has a reveal deadline (`TIMING.DIALOG_ANSWER_WAIT` /
+  `DIALOG_REPLY_WAIT`); periodic recovery is the backup un-hide and resets stalls.
 - The server's `GOSSIP_CONFIRM` / `GOSSIP_ENTER_CODE` prompts are never auto-accepted.
 
 Gossip auto-select has two modes (config `gossip.aggressive`, default off; an unset value counts as off). Aggressive:

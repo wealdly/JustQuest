@@ -789,8 +789,8 @@ function Config.InspectCurrentFrame()
     -- Quest Rewards (if reward frame is open)
     if QuestFrameRewardPanel and QuestFrameRewardPanel:IsShown() then
         print("|cffffcc00Quest Rewards:|r")
-        if C_QuestLog and C_QuestLog.GetNumRewardChoices then
-            local numChoices = safeCall(C_QuestLog.GetNumRewardChoices) or 0
+        if GetNumQuestChoices then
+            local numChoices = safeCall(GetNumQuestChoices) or 0
             print("  Reward Choices: " .. numChoices)
             
             if numChoices > 0 then
@@ -872,6 +872,8 @@ local function HandleSlashCommand(msg)
         if rest and rest:lower():match("^%s*more") then
             print("|cffffcc00Troubleshooting:|r")
             line("/jq debug [on||off]", "Toggle detailed debug lines in chat")
+            line("/jq capture [on||off]", "Record conversations to disk instead of chat; stays on until switched off")
+            line("/jq mark <note>", "Flag something odd in the running capture")
             line("/jq inspect", "Inspect current NPC/quest frame")
             line("/jq probe", "Dump any window on screen (portals, popups, pickers)")
             if not forever then
@@ -886,7 +888,6 @@ local function HandleSlashCommand(msg)
         line("/jq help", "Show this help (|cff00ff00/jq help more|r for troubleshooting)")
         line("/jq toggle", "Enable/disable addon")
         line("/jq status", "Show current status")
-        line("/jq fast", "Toggle Fast Mode (tighter timing, hides quest/gossip frames)")
         line("/jql", "Leave instance/party")
         if not forever then
             print("")
@@ -941,6 +942,7 @@ local function HandleSlashCommand(msg)
         print("  Quest Automation: " .. (questEnabled and "|cff00ff00ON|r" or "|cffff6666OFF|r"))
         print("  Gossip Automation: " .. (gossipEnabled and "|cff00ff00ON|r" or "|cffff6666OFF|r"))
         print("  Debug Logging: " .. (debug and "|cff00ff00ON|r" or "|cffff6666OFF|r"))
+        print("  Capture: " .. (JustQuestCapture and JustQuestCapture.on and "|cff00ff00ON|r" or "|cffff6666OFF|r"))
         
         local services = JustQuest.Core.GetModule("Services")
         if services then
@@ -967,6 +969,14 @@ local function HandleSlashCommand(msg)
         return
     end
     
+    if cmd == "capture" or cmd == "mark" then
+        local capture = JustQuest.Core.GetModule("Capture")
+        if capture then
+            if cmd == "mark" then capture.Mark(rest) else capture.Command(rest) end
+        end
+        return
+    end
+
     -- Debug toggle
     if cmd == "debug" then
         -- One message for every way in, so the bare toggle also says the setting is saved.
@@ -989,14 +999,6 @@ local function HandleSlashCommand(msg)
         else
             print("|cffff6666Usage:|r /jq debug <on|off>")
         end
-        return
-    end
-
-    -- Fast mode toggle
-    if cmd == "fast" then
-        local current = Config.Get(nil, "fastMode") or false
-        Config.Set(nil, "fastMode", not current)
-        print("|cff00ccffJustQuest:|r Fast mode " .. (not current and "|cff00ff00ON|r" or "|cffff0000OFF|r"))
         return
     end
 

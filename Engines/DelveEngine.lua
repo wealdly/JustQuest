@@ -164,9 +164,8 @@ DelveEngine.IsInDelve = IsInDelve
 -- works. Services.RestoreAutomationFrames un-hides it on periodic recovery, so a failure
 -- partway through can't strand you with an invisible dialog you can't answer.
 local function HidePowerFrame(ns)
-    -- Quest choices are hidden the way every other quest window is: in fast mode.
-    local want = (ns == "quest") and Get(nil, "fastMode") or Get(ns, "hidePowerFrame")
-    if not want then return end
+    -- Quest choices are hidden the way every other quest window is; powers have their setting.
+    if ns ~= "quest" and not Get(ns, "hidePowerFrame") then return end
     if PlayerChoiceFrame and PlayerChoiceFrame.SetAlpha then
         PlayerChoiceFrame:SetAlpha(0)
         powerFrameHidden = true

@@ -19,8 +19,8 @@ local function Context()
     e.GetTitleText = function() return "Test quest" end
     e.IsQuestCompletable = function() return c.completable end
     e.QuestFrameProgressPanel = { IsShown = function() return c.panel end }
-    e.GossipFrame = { IsShown = function() return true end }
-    e.QuestFrame = { IsShown = function() return false end }
+    e.GossipFrame = { IsShown = function() return true end, SetAlpha = function() end }
+    e.QuestFrame = { IsShown = function() return false end, SetAlpha = function() end }
     e.UnitIsDeadOrGhost = function() return c.dead == true end
     e.UnitGUID = function() return "npc-1" end
     e.IsInInstance = function() return false end
@@ -170,6 +170,20 @@ Test("allowed direct progress and reward panels still automate", function()
     c.quest.OnQuestComplete()
     Equal(c.calls.complete, 1)
     Equal(c.calls.reward, 1)
+end)
+Test("a reward page that comes back with its choices is not taken for a duplicate", function()
+    local c = Context()
+    local choices = 0
+    c.env.GetNumQuestChoices = function() return choices end
+    c.quest.OnQuestComplete()
+    c.quest.OnQuestComplete()
+    Equal(c.calls.reward, 1)
+    choices = 3
+    c.quest.OnQuestComplete()
+    Equal(c.calls.reward, 2)
+    c.quest.OnQuestFinished()  -- closed and opened again at once: new as well
+    c.quest.OnQuestComplete()
+    Equal(c.calls.reward, 3)
 end)
 Test("turn-in policy remains independent of accept-repeatable policy", function()
     local c = Context()
@@ -725,22 +739,7 @@ Test("dispatch poll notices same-count content change without a new event", func
     c:Advance(0.05)
     Equal(examined, 2)
 end)
-Test("step pace: normal mode holds to the pace since the last step, fast mode does not", function()
-    local c = Context()
-    Equal(c.services.PaceWait(), 0)
-    c.services.NoteStep()
-    assert(math.abs(c.services.PaceWait() - 0.25) < 1e-9)
-    c.now = c.now + 0.1
-    assert(math.abs(c.services.PaceWait() - 0.15) < 1e-9)
-    c.config.advanced = { timingMultiplier = 2 }
-    assert(math.abs(c.services.PaceWait() - 0.15) < 1e-9, "a saved Timing Multiplier is ignored")
-    c.now = c.now + 0.2
-    Equal(c.services.PaceWait(), 0)
-    c.services.NoteStep()
-    c.config.fastMode = true
-    Equal(c.services.PaceWait(), 0)
-end)
-Test("dispatch holds a ready pass to the step pace, then acts", function()
+Test("a ready pass acts right after the previous step", function()
     local c = Context()
     local examined = 0
     c.modules.QuestEngine.OnGossipShow = function()
@@ -751,17 +750,7 @@ Test("dispatch holds a ready pass to the step pace, then acts", function()
     c.services.NoteStep()
     c.services.ScheduleContentCheck(0.05, "test")
     c:Advance(0.06)
-    Equal(examined, 0)
-    c:Advance(0.1)
-    Equal(examined, 0)
-    c:Advance(0.1)
     Equal(examined, 1)
-end)
-Test("gossip and quest selections mark a step", function()
-    local c = Context()
-    c.options = { { gossipOptionID = 40, name = "Vendor", status = 0, selectOptionWhenOnlyOption = true } }
-    Equal(c.gossip.OnGossipShow(), true)
-    assert(c.services.PaceWait() > 0, "a gossip selection must start the pace")
 end)
 Test("dispatch shares one content read and quest filter with conservative gossip", function()
     local c = Context()
@@ -946,6 +935,21 @@ Test("leaving a finished delve still teleports out", function()
     Equal(c.services.LeaveInstance(), true)
     Equal(c.left[1], "teleport")
 end)
+Test("a solo dungeon-finder run is left by its own teleport", function()
+    for _, case in ipairs({ { true, true }, { true, false }, { false, true } }) do
+        local inFinder, allowed = case[1], case[2]
+        local c = Context()
+        InDelve(c, false)
+        c.env.GetInstanceInfo = function() return "Dungeon", "party", 1, "Normal" end
+        c.env.C_PartyInfo.IsPartyWalkIn = function() return false end
+        c.env.IsPartyLFG = function() return inFinder end
+        c.env.IsInLFGDungeon = function() return inFinder end
+        c.env.IsAllowedToUserTeleport = function() return allowed end
+        c.env.LFGTeleport = function(out) table.insert(c.left, out and "finder" or "in") end
+        Equal(c.services.LeaveInstance(), inFinder and allowed)
+        Equal(c.left[1], inFinder and allowed and "finder" or nil)
+    end
+end)
 Test("unfinished-delve check is off on WoW Forever and when the API fails", function()
     local c = Context()
     InDelve(c, false)
@@ -958,12 +962,11 @@ Test("unfinished-delve check is off on WoW Forever and when the API fails", func
     Equal(c.services.IsUnfinishedDelve(), false)
 end)
 
--- The quest-step timeout is the TIMING constant, read as is (not scaled, not halved in fast
--- mode); the generated advanced.* timing keys were misspelled and nothing read them.
+-- The quest-step timeout is the TIMING constant, read as is; the generated advanced.* timing keys were misspelled and nothing read them.
 Test("quest-step timeout comes from Constants.TIMING, unscaled", function()
     for _, fast in ipairs({ false, true }) do
         local c = Context()
-        c.config.fastMode = fast
+        c.config.fastMode = fast  -- saved by an older version: ignored
         Equal(c.ns.Constants.TIMING.QUEST_PROCESSING_TIMEOUT, 3.0)
         c.ns.Constants.TIMING.QUEST_PROCESSING_TIMEOUT = 7
         c.options = { { gossipOptionID = 20, name = "Vendor", status = 0, selectOptionWhenOnlyOption = true } }
@@ -980,8 +983,10 @@ Test("no advanced setting is left: timing and chain depth are built in", functio
     Equal(c.ns.Constants.DEFAULTS.profile.advanced, nil)
     Equal(c.ns.Constants.DEFAULTS.profile.containers.throttleDelay, nil)
     Equal(c.ns.Constants.DEFAULTS.profile.delve.autoEnter, nil)
+    Equal(c.ns.Constants.DEFAULTS.profile.fastMode, nil)
     c.config.advanced = { timingMultiplier = 2, chainDepth = 1, autoRecoveryTimeout = 99 }
-    Equal(c.services.GetTiming("STEP_PACE"), c.ns.Constants.TIMING.STEP_PACE)
+    c.config.fastMode = true
+    Equal(c.services.GetTiming("SERVER_SYNC_DELAY"), c.ns.Constants.TIMING.SERVER_SYNC_DELAY)
     local limit = c.ns.Constants.LIMITS.CHAIN_DEPTH
     Equal(c.safety.ValidateChainDepth(limit), true)
     Equal(c.safety.ValidateChainDepth(limit + 1), false)

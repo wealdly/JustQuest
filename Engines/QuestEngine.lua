@@ -170,6 +170,7 @@ StaticPopupDialogs["JUSTQUEST_CONFIRM_CURRENCY_ONCE"] = once
 function QuestEngine.OnQuestFinished()
     StaticPopup_Hide("JUSTQUEST_CONFIRM_CURRENCY")
     StaticPopup_Hide("JUSTQUEST_CONFIRM_CURRENCY_ONCE")
+    QuestEngine._lastQuestCompleteID = nil  -- the next reward page is a new one, however soon
 end
 
 -- ============================================================
@@ -189,7 +190,7 @@ local function BailedOnAutomate(services, reason)
 end
 
 -- A deliberate "leave this one for the player" from a quest-frame handler. Same release
--- as above: drop any BUSY inherited from the gossip pass and un-hide the fast-mode frame
+-- as above: drop any BUSY inherited from the gossip pass and un-hide the frame
 -- now, instead of leaving it invisible until periodic recovery notices.
 local function LeaveForPlayer(reason)
     local safetyEngine = GetSafetyEngine()
@@ -209,7 +210,7 @@ local function CompletionDeclined(questID)
 end
 
 -- One filter for "is there quest work here", run once and early by everything that asks:
--- this engine's own pass, dispatch routing, fast-mode hiding, and the gossip gates. A quest
+-- this engine's own pass, dispatch routing, window hiding, and the gossip gates. A quest
 -- the addon will never act on is dropped here and treated as ABSENT downstream, so it can't
 -- hold up the vendor / dialog at the same NPC (it used to: any listed quest, even one we'd
 -- filtered, stopped gossip handling cold). Returns why a quest is skipped, nil if actionable.
@@ -241,10 +242,6 @@ local function AvailableSkipReason(quest)
     end
 
     if quest.isIgnored then return "ignored in quest log" end
-    if C_QuestLog.IsQuestIgnored then
-        local ok, ignored = pcall(C_QuestLog.IsQuestIgnored, questID)
-        if ok and ignored then return "ignored in quest log" end
-    end
 
     -- Already completed, unless repeatable. frequency is set on EVERY quest (Default = 0, which
     -- Lua treats as true), so it has to be compared, not truth-tested.
@@ -843,6 +840,7 @@ function QuestEngine.OnQuestDetail()
         LeaveForPlayer("quest_detail_validation_unavailable")
         return
     end
+    if QuestFlagsPVP then safetyEngine.NoteFlagsForPvP(questID, QuestFlagsPVP()) end
     if not safetyEngine.ShouldAcceptQuest(questID) then
         if services.Debug then
             services.Debug("Quest", string.format("QUEST_DETAIL blocked by ShouldAcceptQuest: %s (ID: %d)", questTitle, questID))
@@ -1148,7 +1146,11 @@ function QuestEngine.OnQuestComplete()
     local now = GetTime()
     -- Only debounce on a real (nonzero) ID: two different turn-ins that both report
     -- questID 0 within the window must not be treated as the same quest.
+    -- A page that comes back with a different number of choices (it can open without them on
+    -- Forever) is new, not a duplicate.
+    local choices = GetNumQuestChoices and GetNumQuestChoices() or 0
     if questID ~= 0 and QuestEngine._lastQuestCompleteID == questID and
+       QuestEngine._lastQuestCompleteChoices == choices and
        QuestEngine._lastQuestCompleteTime and (now - QuestEngine._lastQuestCompleteTime) < 0.5 then
         if services and services.Debug then
             services.Debug("Quest", "OnQuestComplete: Skipped duplicate (debounced, questID=" .. tostring(questID) .. ")")
@@ -1156,6 +1158,7 @@ function QuestEngine.OnQuestComplete()
         return
     end
     QuestEngine._lastQuestCompleteID = questID
+    QuestEngine._lastQuestCompleteChoices = choices
     QuestEngine._lastQuestCompleteTime = now
     
     -- Ensure BUSY state before processing rewards.
@@ -1183,13 +1186,7 @@ function QuestEngine.OnQuestComplete()
         rewardEngine.ProcessQuestReward(true)  -- a fresh reward panel: fresh data wait
         -- RewardEngine manages state reset after processing
     else
-        -- Fallback: no reward engine, just select reward. Release BUSY here since
-        -- nothing else owns the reset on this path (QUEST_TURNED_IN normally does,
-        -- but don't rely on it if GetQuestReward silently fails).
-        local numChoices = GetNumQuestChoices and GetNumQuestChoices() or 0
-        services.SafeCall(GetQuestReward, numChoices == 1 and 1 or nil)
-        services.NoteStep()
-        if safetyEngine then safetyEngine.EndProcessing("quest_turned_in") end
+        LeaveForPlayer("no_reward_engine")
     end
 end
 

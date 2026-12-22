@@ -188,10 +188,7 @@ local function IsContainerOpeningEnabled()
 end
 
 local function GetThrottleDelay()
-    local delay = JustQuest.Constants.TIMING.CONTAINER_THROTTLE
-    local config = GetConfig()
-    if config and config.Get(nil, "fastMode") then return delay * 0.5 end
-    return delay
+    return JustQuest.Constants.TIMING.CONTAINER_THROTTLE
 end
 
 -- Detect bag sorting by tracking rapid BAG_UPDATE events (addon sorters or manual moves).
@@ -320,11 +317,14 @@ local function ResolvePending(opened)
         else
             MarkContainerFailed(pending.key, "no change after use")
         end
+        Debug(string.format("Item %d did not open: %s", pending.itemID,
+            pending.lootShown and "loot left inside" or "no change after use"))
         return
     end
 
     -- Only the box that opened is credited. Easing every other record here re-armed boxes the
     -- server keeps refusing, so each open in a stack paid for another refused try.
+    Debug(string.format("Opened item %d", pending.itemID))
     ClearContainerFailure(pending.key)
     expectedContainers[pending.itemID] = nil
     lastOpenTime = 0  -- let the next container follow immediately

@@ -58,7 +58,7 @@ end
 
 local BASIC = {
     "general.coreSettings.enabled", "general.coreSettings.automationToggle",
-    "general.coreSettings.fastMode", "general.coreSettings.skipCinematics",
+    "general.coreSettings.skipCinematics",
     "showAdvanced", "general.intro",
     "general.automation.autoReward", "general.automation.aggressive",
     "general.automation.autoOpenContainers", "general.automation.autoAcceptPower",

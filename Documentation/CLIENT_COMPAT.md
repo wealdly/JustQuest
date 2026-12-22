@@ -49,7 +49,8 @@ in place. On branch `merge/forever`: `pre-merge/retail-wip` (Retail WIP), `pre-m
 (Forever import), then the merge review. Every Forever change was accepted for both clients:
 
 - Normal-mode step pace (`TIMING.STEP_PACE`, `Services.NoteStep` / `PaceWait`) for quest windows,
-  gossip and dispatch; fast mode unchanged.
+  gossip and dispatch; fast mode unchanged. (Both since removed: dialogs are answered at once and
+  hidden while they are, see [the frame model](QUEST_GOSSIP_FRAME_MODEL.md).)
 - One coalesced dispatch for `GOSSIP_SHOW`, `QUEST_GREETING`, `GOSSIP_OPTIONS_REFRESHED`; content
   snapshots per pass; gossip options fingerprinted for failed-menu cooldowns.
 - Single-option doorway step in both modes; forced menus keep their quest options for the player.
@@ -59,6 +60,16 @@ in place. On branch `merge/forever`: `pre-merge/retail-wip` (Retail WIP), `pre-m
   require a manual pick (`special_reward_choice`).
 - A reward-panel choice count of 0 or 1 is checked against the quest log before claiming; when the
   log lists more, the pick waits for the panel and then halts (`reward_choices_not_loaded`).
+- Forever can open the reward panel without its choices, or with only some. Recorded in game: 4 of about
+  50 multi-choice panels came up with 0, one stayed that way for 6 s with no `QUEST_ITEM_UPDATE`, and
+  opening it again listed them all. The quest log usually has the full count, but once after a
+  `/reload` it didn't either. A claim on 0 is refused by the server (the window just closes); a
+  claim on 1 would be final, so a lone choice is never claimed on Forever
+  (`single_choice_unconfirmed`; none of 549 recorded quest windows had exactly 1). Asking the game for
+  the panel again is JustFix's job (`Fixes/QuestChoices.lua`, `CompleteQuest()`); JustQuest starts
+  over on the new `QUEST_COMPLETE`.
+- Gear rewards wait, up to the same second, for the item data of what is worn (it can still be loading after
+  login); without it JustGear answers "item data unavailable".
 - Required quest-loot containers (`containers.openQuestLoot`, default on).
 - Opt-in debug timing for phases of 2 ms or more.
 

@@ -136,6 +136,7 @@ local function World()
                 return t
             end,
             CancelTimer = function(_, t) t.done = true end,
+            CancelAllTimers = function() for _, t in ipairs(w.timers) do t.done = true end end,
         }
     end
     local ns = { _stats = {} }
@@ -176,8 +177,9 @@ local function World()
     w.quest = Load("Engines\\QuestEngine.lua")
     w.gossip = Load("Engines\\GossipEngine.lua")
     ns.Core.Initialize()
-    w.services.SetupFastModeHooks()
+    w.services.SetupDialogHooks()
     w.services.OutputHalt = function() end
+    w.realDebug = w.services.Debug
     w.services.Debug = function(module, text)
         if module == "Timer" or tostring(text):find("failed:", 1, true) then
             failures[#failures + 1] = "error inside a handler: " .. tostring(text)
@@ -233,7 +235,7 @@ local function QuestOption(id) return { gossipOptionID = id, orderIndex = 0, nam
 local function Vendor(id) return { gossipOptionID = id, orderIndex = 1, name = "Browse goods", flags = 0, status = 0, icon = 132060 } end
 
 -- ---------------------------------------------------------------- target changes
-do  -- a mob dies while the quest window waits out the step pace
+do  -- a mob dies while the quest window is up
     for _, case in ipairs({ { "QUEST_DETAIL", "accept" }, { "QUEST_PROGRESS", "complete" }, { "QUEST_COMPLETE", "reward" } }) do
         local w = World()
         w:Menu({ available = { Available(1) } })
@@ -288,14 +290,6 @@ for _, case in ipairs({ { "QUEST_DETAIL", "accept" }, { "QUEST_PROGRESS", "compl
     w:Wait(1)
     Check(event .. " answered once the popup closes", w.did[did], 1)
 
-    w = World()   -- the popup lands during the step pace instead
-    w.services.NoteStep()
-    w:Panel(event, 1)
-    w:Popup("PARTY_INVITE")
-    w:Wait(2)
-    w:ClosePopup()
-    w:Wait(1)
-    Check(event .. " answered when the popup came during the pace", w.did[did], 1)
 
     w = World()   -- another quest took the window over: this one's retry is void
     w:Popup("PARTY_INVITE")
@@ -852,8 +846,7 @@ do
     w:Wait(1)
     Check("a slow turn-in holds its menu after another quest finished", #w.did.option, 0)
 
-    w = World()         -- fast mode hides a list only while something is still to come in it
-    w.config.fastMode = true
+    w = World()         -- a list stays hidden only while something is still to come in it
     w:Panel("QUEST_COMPLETE", 1)
     w:Wait(0.5)
     w:TurnedIn(1)
@@ -861,16 +854,16 @@ do
     w.greetActive = { Active(3, false) }
     w:Greeting()
     w:Wait(2.5)
-    Check("fast mode shows a finished list", w.e.QuestFrame.alpha, 1)
+    Check("a finished list is shown", w.e.QuestFrame.alpha, 1)
 end
 
 -- ---------------------------------------------------------------- shared quests
-for _, paced in ipairs({ false, true }) do   -- the sharer is gone by the time the window is answered
+do  -- the sharer is gone by the time the window is answered
     local w = World()
     local giver = true
     w.e.UnitIsPlayer = function() return giver end
     w.e.UnitIsUnit = function() return false end
-    if paced then w.services.NoteStep() else w:Popup("PARTY_INVITE") end
+    w:Popup("PARTY_INVITE")
     w:Panel("QUEST_DETAIL", 1)
     giver = false
     w:Wait(1)
@@ -1057,11 +1050,12 @@ for _, event in ipairs({ "UPDATE_OVERRIDE_ACTIONBAR", "UPDATE_POSSESS_BAR", "UNI
         Check(event .. (controlled and " with" or " without") .. " a special bar: menu", #w.did.select, stands and 0 or 1)
         w = World()
         w.e.C_ActionBar = { HasOverrideActionBar = function() return bar end }
-        w.services.NoteStep()
+        w:Popup("PARTY_INVITE")
         w:Panel("QUEST_DETAIL", 1)
         bar = controlled
         w:Fire(event, unit)
         bar = false
+        w:ClosePopup()
         w:Wait(1)
         Check(event .. (controlled and " with" or " without") .. " a special bar: offer", w.did.accept, stands and 0 or 1)
     end
@@ -1152,6 +1146,67 @@ do  -- the player declines a prompt, then clicks another option in the same menu
     w:Wait(5)
     Check("an unidentified prompt leaves the conversation to the player", #w.did.select, 0)
 end
+for _, mode in ipairs({ "conservative", "aggressive" }) do   -- the battlemaster's option joins the queue by itself
+    -- By icon, by ID when the option wears another icon, and the other one-click commitments.
+    for _, case in ipairs({ { 1, 132051 }, { 96608, 132060 }, { 38717, 132060 }, { 42151, 132060 },
+                            { 37656, 132060 }, { 141439, 132060 }, { 141440, 132060 } }) do
+        local icon = case[1] .. "/" .. case[2]
+        local function Battle(flags)
+            return { gossipOptionID = case[1], orderIndex = 0, name = "I wish to join the battle!", flags = flags or 0,
+                     status = 0, icon = case[2], selectOptionWhenOnlyOption = false }
+        end
+        local w = World()
+        w.config.gossip.aggressive = mode == "aggressive"
+        w:Menu({ options = { Battle() } })
+        w:Wait(6)
+        Check(mode .. ": a lone queue option is the player's, icon " .. icon, #w.did.option, 0)
+
+        w = World()
+        w.config.gossip.aggressive = mode == "aggressive"
+        w:Menu({ options = { Battle(QUEST_FLAG) } })
+        w:Wait(1)
+        Check(mode .. ": ...even labelled as a quest, " .. icon, #w.did.option, 0)
+
+        w = World()
+        w.config.gossip.aggressive = mode == "aggressive"
+        w:Menu({ available = { Available(1) }, options = { Battle() } })
+        w:Wait(0.3)
+        Check(mode .. ": the battlemaster's quest is still taken", w.did.select[1], 1)
+    end
+    local w = World()
+    w.config.gossip.aggressive = mode == "aggressive"
+    w.config.gossip.whitelist = { "join the battle" }
+    w.safety.RebuildLists()
+    w:Menu({ options = { { gossipOptionID = 96608, orderIndex = 0, name = "I wish to join the battle!", flags = 0, status = 0, icon = 132051 } } })
+    w:Wait(0.5)
+    Check(mode .. ": unless the player whitelisted it", w.did.option[1], 96608)
+end
+for _, allowed in ipairs({ false, true }) do   -- the game asks before accepting a quest that flags you for PvP
+    local w = World()
+    w.config.quest.acceptPvP = allowed
+    w.e.QuestFlagsPVP = function() return w.questID == 1 end
+    w:Menu({ available = { Available(1) } })
+    w:Wait(0.3)
+    w:CloseMenu(true)
+    w:Panel("QUEST_DETAIL", 1)
+    w:Wait(1)
+    Check("a quest that flags for PvP follows its setting", w.did.accept, allowed and 1 or 0)
+    if not allowed then
+        w:ClosePanel()
+        w:Menu({ available = { Available(1) }, options = { Vendor(9) } })
+        w:Wait(6)
+        Check("...and is not reopened after the player declines it", #w.did.select, 1)
+        Check("...nor holds up the vendor", w.did.option[1], 9)
+        w:Panel("QUEST_DETAIL", 2)
+        w:Wait(1)
+        Check("...while an ordinary quest is still accepted", w.did.accept, 1)
+        w:ClosePanel()
+        w.e.QuestFlagsPVP = function() return false end
+        w:Panel("QUEST_DETAIL", 1)
+        w:Wait(1)
+        Check("...and so is this one once it no longer flags", w.did.accept, 2)
+    end
+end
 do  -- a quest item from a turn-in lands between two windows of the conversation, or under one
     local w = World()
     w.Load("Database\\ContainerDB.lua")
@@ -1178,6 +1233,403 @@ do  -- a quest item from a turn-in lands between two windows of the conversation
     w:CloseMenu()
     w:Wait(2)
     Check("...then starts soon after the conversation", used, 1)
+end
+
+-- ---------------------------------------------------------------- windows show only when needed
+do  -- an answered window never shows, and one the server stays silent on comes back
+    local w = World()
+    w:Panel("QUEST_DETAIL", 1)
+    Check("an offer being answered is not shown", w.e.QuestFrame.alpha, 0)
+    Check("...and is accepted at once", w.did.accept, 1)
+    w:Wait(0.4)
+    Check("...nor while the server replies", w.e.QuestFrame.alpha, 0)
+    w:Wait(0.7)
+    Check("...but no reply for a second shows it", w.e.QuestFrame.alpha, 1)
+end
+do  -- left to the player: shown in the same moment, no flicker and no wait
+    local w = World()
+    w.safety.ShouldAcceptQuest = function() return false end
+    w:Panel("QUEST_DETAIL", 1)
+    Check("a refused offer shows at once", w.e.QuestFrame.alpha, 1)
+    w:ClosePanel()
+    w:Panel("QUEST_COMPLETE", 1)
+    Check("a reward to choose shows at once", w.e.QuestFrame.alpha, 1)
+    w:ClosePanel()
+    w:Menu({ options = { { gossipOptionID = 9, orderIndex = 0, name = "Chat", flags = 0, status = 0, icon = 132053 },
+                         { gossipOptionID = 8, orderIndex = 1, name = "Browse", flags = 0, status = 0, icon = 132060 } } })
+    Check("a menu without quest work shows at once", w.e.GossipFrame.alpha, 1)
+end
+do  -- nobody answers: a short time limit, whatever happens to the other timers
+    local w = World()
+    w.quest.OnQuestDetail = function() end
+    w:Panel("QUEST_DETAIL", 1)
+    Check("an offer waits hidden for an answer", w.e.QuestFrame.alpha, 0)
+    w.services.CancelAutomationTimers()
+    w:Wait(0.25)
+    Check("...for a fifth of a second", w.e.QuestFrame.alpha, 1)
+    w:ClosePanel()
+    w:Panel("QUEST_DETAIL", 2)
+    w:ClosePanel()
+    Check("a closed window is never left hidden", w.e.QuestFrame.alpha, 1)
+    w:Panel("QUEST_DETAIL", 3)
+    w.services.OnDisable()
+    Check("switching the addon off shows it", w.e.QuestFrame.alpha, 1)
+end
+do  -- the player's own conversations are never hidden
+    local w = World()
+    w.shift = true
+    w:Panel("QUEST_DETAIL", 1)
+    Check("a modifier held at open: shown", w.e.QuestFrame.alpha, 1)
+    w = World()
+    w.quest.OnQuestDetail = function() end
+    w:Panel("QUEST_DETAIL", 1)
+    w.shift = true
+    w:Fire("MODIFIER_STATE_CHANGED", "LSHIFT", 1)
+    Check("a modifier pressed later: shown", w.e.QuestFrame.alpha, 1)
+    w = World()
+    w:Popup("PARTY_INVITE")
+    w:Panel("QUEST_DETAIL", 1)
+    Check("a popup in the way: shown", w.e.QuestFrame.alpha, 1)
+    for _, key in ipairs({ "quest", "gossip" }) do
+        w = World()
+        w.config[key].enabled = false
+        w:Panel("QUEST_DETAIL", 1)
+        Check(key .. " automation off: shown", w.e.QuestFrame.alpha, 1)
+    end
+end
+do  -- a chain through one menu stays out of sight, then what is left of it shows
+    local w = World()
+    w:Menu({ active = { Active(1, true) }, available = { Available(2) } })
+    Check("a menu with quest work is not shown", w.e.GossipFrame.alpha, 0)
+    w:Wait(0.03)
+    Check("...and answered within a frame or two", w.did.select[1], 1)
+    w:Wait(0.3)
+    w:CloseMenu(true)
+    w:Panel("QUEST_DETAIL", 2)
+    w:Wait(0.3)
+    w.inLog[2] = true
+    w:ClosePanel()
+    w:Fire("QUEST_ACCEPTED", 2)
+    w:Menu({ active = { Active(3, false) } })
+    Check("the menu that comes back may hold the next quest: not shown yet", w.e.GossipFrame.alpha, 0)
+    w:Wait(0.25)
+    Check("...and shows when it does not", w.e.GossipFrame.alpha, 1)
+    w.active = { Active(3, true) }
+    w:Wait(0.3)
+    Check("...while a quest that turns up in it is still taken", w.did.select[#w.did.select], 3)
+end
+do  -- an answered offer stays out of sight while an older look at the dialog runs out
+    local w = World()
+    w:Panel("QUEST_COMPLETE", 1)
+    w:Wait(0.3)
+    w:TurnedIn(1)
+    w:ClosePanel()
+    w:Wait(0.1)
+    w:Panel("QUEST_DETAIL", 2)
+    local shown = false
+    for _ = 1, 35 do
+        w:Wait(0.01)
+        shown = shown or w.e.QuestFrame.alpha > 0
+    end
+    Check("a follow-up offer does not flash", shown, false)
+    w = World()
+    w:Menu({ options = { QuestOption(11) } })
+    w:Wait(0.1)
+    w:CloseMenu(true)
+    w:Panel("QUEST_DETAIL", 2)
+    shown = false
+    for _ = 1, 35 do
+        w:Wait(0.01)
+        shown = shown or w.e.QuestFrame.alpha > 0
+    end
+    Check("...nor one behind a (Quest) option", shown, false)
+end
+do  -- the game or JustQuest asks the player something: the window behind it shows
+    local w = World()
+    w:Menu({ options = { QuestOption(11) } })
+    w:Wait(0.05)
+    w:Popup("GOSSIP_CONFIRM", 11)
+    w:Wait(0.2)
+    Check("a menu behind a cost prompt shows", w.e.GossipFrame.alpha, 1)
+    w = World()
+    w.currencies = 1
+    w:Panel("QUEST_PROGRESS", 1)
+    Check("a page behind the currency prompt shows at once", w.e.QuestFrame.alpha, 1)
+end
+do  -- hiding the whole interface and bringing it back is not a new window
+    local w = World()
+    w.quest.OnQuestDetail = function() end
+    w:Panel("QUEST_DETAIL", 1)
+    w:Wait(0.3)
+    w.e.QuestFrame.hooks.OnHide(w.e.QuestFrame)
+    w.e.QuestFrame.hooks.OnShow(w.e.QuestFrame)
+    Check("a window left to the player stays visible", w.e.QuestFrame.alpha, 1)
+    w:ClosePanel()
+    w:Panel("QUEST_DETAIL", 2)
+    Check("...and the next one is hidden as usual", w.e.QuestFrame.alpha, 0)
+    w = World()
+    w:Panel("QUEST_DETAIL", 1)
+    w:Wait(0.3)
+    w.e.QuestFrame.hooks.OnHide(w.e.QuestFrame)
+    w.e.QuestFrame.shown = false  -- closed while the interface was away: no OnHide of its own
+    w:Wait(3)
+    w.shift = true
+    w:Panel("QUEST_DETAIL", 2)
+    w.shift = false
+    Check("a modifier held as the next one opens still counts", w.services.IsManualConversation(), true)
+end
+do  -- no pause between steps
+    local w = World()
+    w:Panel("QUEST_PROGRESS", 1)
+    w:Panel("QUEST_DETAIL", 2)
+    Check("the next window is answered as it opens", w.did.accept, 1)
+end
+do  -- plain NPC text is there to read
+    local w = World()
+    local closed = 0
+    w.e.C_GossipInfo.CloseGossip = function() closed = closed + 1 end
+    w:Menu({})
+    Check("a page of text shows at once", w.e.GossipFrame.alpha, 1)
+    w:Wait(5)
+    Check("...and stays open", closed, 0)
+end
+
+-- ---------------------------------------------------------------- /jq capture
+local function Recorded(saved)
+    local w = World()
+    local e = w.e
+    w.printed = {}
+    e.print = function(text) w.printed[#w.printed + 1] = text end
+    e.date = function() return "20260101-120000" end
+    e.GetBuildInfo = function() return "1.60.1", "71542" end
+    e.UnitClass = function() return "Mage", "MAGE" end
+    e.UnitLevel = function() return 20 end
+    e.UnitName = function() return w.npc end
+    e.GetRealZoneText = function() return "Darnassus" end
+    e.C_AddOns = { GetAddOnMetadata = function() return "4.2.2" end }
+    e.C_Timer = { After = function(delay, fn) table.insert(w.timers, { fn = fn, at = w.now + delay }) end }
+    e.Enum.PlayerInteractionType = { None = 0, Gossip = 3, QuestGiver = 4, BattleMaster = 23 }
+    -- As the client prints it: one line per caller with its AddOns path.
+    e.debugstack = function(level)
+        local lines = {}
+        for i = level + 1, 60 do
+            local info = debug.getinfo(i, "S")
+            if not info then break end
+            local source = info.source:sub(2)
+            if source:sub(1, #root) == root then
+                lines[#lines + 1] = "[Interface/AddOns/JustQuest" .. source:sub(#root + 1):gsub("\\", "/") .. "]:1: in function"
+            end
+        end
+        lines[#lines + 1] = w.stack
+        return table.concat(lines, "\n")
+    end
+    w.services.Debug = w.realDebug
+    e.JustQuestCapture = saved
+    w.capture = w.Load("Services\\Capture.lua")
+    function w:Saved() return self.e.JustQuestCapture.sessions end
+    function w:Rows(kind)
+        local sessions, found = self:Saved(), {}
+        for _, row in ipairs(sessions[#sessions].rows) do
+            if row:match("^%S+ (%S+)") == kind then found[#found + 1] = row end
+        end
+        return found
+    end
+    return w
+end
+local function Battle() return { gossipOptionID = 96608, orderIndex = 0, name = "I wish to join the battle!", flags = 0, status = 0, icon = 132051 } end
+do  -- a conversation automation handled is one row, and nothing goes to chat
+    local w = Recorded()
+    w.capture.SetEnabled(true)
+    local chat = #w.printed
+    w:Menu({ available = { Available(1) } })
+    w:Wait(0.3)
+    w:CloseMenu(true)
+    w:Panel("QUEST_DETAIL", 1)
+    w:Wait(0.3)
+    w.inLog[1] = true
+    w:ClosePanel()
+    w:Fire("QUEST_ACCEPTED", 1)
+    w:Wait(20)
+    Check("a handled talk: one row", #w:Rows("TALK"), 1)
+    Check("...marked ok", (w:Rows("TALK")[1] or ""):find("[ok]", 1, true) ~= nil, true)
+    Check("...credited to JustQuest", (w:Rows("TALK")[1] or ""):find('JustQuest accept 1 "Test quest"', 1, true) ~= nil, true)
+    Check("...with what followed", (w:Rows("TALK")[1] or ""):find("=> accepted 1", 1, true) ~= nil, true)
+    Check("...and no detail", #w:Rows("LOG") + #w:Rows("MENU"), 0)
+    Check("...and no chat lines", #w.printed, chat)
+end
+do  -- the player's own click is explained, once
+    local w = Recorded()
+    w.capture.SetEnabled(true)
+    for _ = 1, 2 do
+        w:Menu({ options = { Battle() } })
+        w:Wait(3)
+        w.stack = "[Interface/AddOns/Blizzard_UIPanels_Game/Shared/GossipFrameShared.lua]:99: in function 'OnClick'"
+        w.e.C_GossipInfo.SelectOptionByIndex(0)
+        w:Fire("UI_INFO_MESSAGE", 599, "You have joined the queue.")
+        w:CloseMenu()
+        w:Wait(5)
+    end
+    local row = w:Rows("TALK")[1] or ""
+    Check("a hand step is credited to the player", row:find('you option 96608 "I wish to join the battle!" 3.00s (no_safe_options)', 1, true) ~= nil, true)
+    Check("...with what the game said", row:find("You have joined the queue.", 1, true) ~= nil, true)
+    Check("...and the menu as judged", (w:Rows("MENU")[1] or ""):find("action-skip", 1, true) ~= nil, true)
+    Check("...and the engine lines", #w:Rows("LOG") > 0, true)
+    Check("the same case again points back", (w:Rows("SAME")[1] or ""):find("#2 as #1", 1, true) ~= nil, true)
+    Check("...without a second menu", #w:Rows("MENU"), 1)
+    Check("counted", w:Saved()[1].counts["hand steps"], 2)
+    w.stack = "[Interface/AddOns/OtherAddon/Core.lua]:9: in function"
+    w:Menu({ options = { Battle() } })
+    w:Wait(0.1)
+    w.e.C_GossipInfo.SelectOption(96608)
+    w:CloseMenu()
+    w:Wait(5)
+    Check("another addon's step carries its name", (w:Rows("TALK")[3] or ""):find("OtherAddon option", 1, true) ~= nil, true)
+end
+do  -- a menu closed without a step, a mark, and one with secret names
+    local w = Recorded()
+    w.capture.SetEnabled(true)
+    w:Menu({ options = { Battle() } })
+    w:Wait(2)
+    w.capture.Mark("why did it wait")
+    w:CloseMenu()
+    w:Wait(5)
+    Check("a menu left open-handed is flagged", (w:Rows("TALK")[1] or ""):find("left menu after 2.00s", 1, true) ~= nil, true)
+    Check("a mark keeps its note", (w:Rows("MARK")[1] or ""):find("why did it wait in #1", 1, true) ~= nil, true)
+    w.e.issecretvalue = function(v) return v == "npc-B" end
+    w.npc = "npc-B"
+    w:Menu({ options = { Battle() } })
+    w:Wait(1)
+    w:CloseMenu()
+    w:Wait(5)
+    Check("a secret name is never saved", (w:Rows("TALK")[2] or ""):find("<secret>", 1, true) ~= nil, true)
+    Check("the recorder itself had no errors", #w:Rows("ERROR"), 0)
+end
+do  -- the toggle outlives a reload; empty sessions do not pile up
+    local w = Recorded()
+    w.capture.Initialize()
+    Check("off until asked", w.e.JustQuestCapture, nil)
+    w.capture.SetEnabled(true)
+    w:Menu({ options = { Battle() } })
+    w:Wait(1)
+    w:Fire("PLAYER_LOGOUT")
+    Check("a reload mid-talk saves the talk", #w:Rows("TALK"), 1)
+    local again = Recorded(w.e.JustQuestCapture)
+    again.capture.Initialize()
+    Check("still on after a reload", #again:Saved(), 2)
+    again:Fire("PLAYER_LOGOUT")
+    Check("an empty session is dropped", #again:Saved(), 1)
+    local off = Recorded(again.e.JustQuestCapture)
+    off.capture.Initialize()
+    off.capture.SetEnabled(false)
+    Check("off is remembered", off.e.JustQuestCapture.on, nil)
+    off:Menu({ options = { Battle() } })
+    off:Wait(5)
+    Check("nothing is recorded while off", #off:Saved(), 1)
+    Check("debug detail is off again", off.ns._debugMode, false)
+end
+do  -- automation away from a dialog has its own rows
+    local w = Recorded()
+    local e = w.e
+    e.C_Container = {
+        UseContainerItem = function() end,
+        GetContainerItemInfo = function(_, slot) return { itemID = slot, hasLoot = slot == 7 } end,
+    }
+    e.C_PlayerChoice = {
+        SendPlayerChoiceResponse = function() end,
+        GetCurrentPlayerChoiceInfo = function()
+            return { choiceID = 9, options = { { header = "Swift", buttons = { { id = 1 } } }, { header = "Strong", buttons = { { id = 2 } } } } }
+        end,
+    }
+    e.ShowQuestOffer = function() end
+    w.capture.SetEnabled(true)
+    w.stack = "[Interface/AddOns/Blizzard_PlayerChoice/X.lua]:1: in function 'OnClick'"
+    e.C_Container.UseContainerItem(0, 6)
+    Check("ordinary item use is not recorded", #w:Rows("OTHER"), 0)
+    e.C_Container.UseContainerItem(0, 7)
+    e.ShowQuestOffer(55)
+    w:Fire("PLAYER_CHOICE_UPDATE")
+    w.services.Debug("Delve", "2 options - a real choice, handing it back")
+    e.C_PlayerChoice.SendPlayerChoiceResponse(2)
+    for _ = 1, 5 do
+        w.services.Debug("Container", "Opened item 8")
+        w.services.Debug("Quest", "Popup Quest 3 (OFFER): SKIP")
+        w:Wait(100)
+    end
+    w.services.Debug("SafeCall", "boom")
+    local all = table.concat(w:Rows("OTHER"), "\n")
+    local function Has(text) return select(2, all:gsub(text:gsub("%p", "%%%0"), "")) end
+    Check("a box opened by hand", Has("you opened container 7"), 1)
+    Check("a tracker popup opened by hand", Has("you opened tracker offer 55"), 1)
+    Check("a choice made by hand, with why", Has("you picked choice Strong (2 options - a real choice, handing it back)"), 1)
+    Check("each box JustQuest opened", Has("Container: Opened item 8"), 5)
+    for _ = 1, 3 do
+        w.services.Debug("Container", "Opened item 9")
+        w.services.Debug("Container", "Required quest-loot opening unavailable: not ready")
+        w:Wait(1)
+    end
+    all = table.concat(w:Rows("OTHER"), "\n")
+    Check("a stack opened quickly counts each one", Has("Container: Opened item 9"), 3)
+    Check("a missing optional addon is not an event", Has("unavailable"), 0)
+    Check("a popup left alone, once", Has("Popup Quest 3"), 1)
+    Check("an error outside any dialog", #w:Rows("ERROR"), 1)
+    Check("none of it is a conversation", #w:Rows("TALK"), 0)
+end
+do  -- the client's own pick on a lone vendor option is a handled talk
+    local w = Recorded()
+    w.capture.SetEnabled(true)
+    w.stack = "[Interface/AddOns/Blizzard_UIPanels_Game/Shared/GossipFrameShared.lua]:197: in function 'HandleShow'"
+    w.options = { { gossipOptionID = 5, orderIndex = 0, name = "Browse", flags = 0, status = 0, icon = 132060, selectOptionWhenOnlyOption = true } }
+    w.e.C_GossipInfo.SelectOptionByIndex(0)  -- the game's frame hears GOSSIP_SHOW first
+    w:Fire("GOSSIP_SHOW")
+    w:Wait(0.01)
+    w:CloseMenu()
+    w:Wait(5)
+    local row = w:Rows("TALK")[1] or ""
+    Check("the client's pick is no step left open", row:find("[ok]", 1, true) ~= nil, true)
+    Check("...and names the option", row:find('game option 5 "Browse"', 1, true) ~= nil, true)
+end
+do  -- a quest window judged on the event itself still says why it was left
+    local w = Recorded()
+    w.capture.SetEnabled(true)
+    w:Panel("QUEST_DETAIL", 435)
+    w.safety.ShouldAcceptQuest = function() return false end
+    w:ClosePanel()
+    w:Wait(5)
+    w:Panel("QUEST_DETAIL", 436)
+    w:Wait(3)
+    w.stack = "[Interface/AddOns/Blizzard_UIPanels_Game/QuestFrame.lua]:1: in function 'OnClick'"
+    w.e.AcceptQuest()
+    w:ClosePanel()
+    w:Wait(5)
+    local talks = w:Rows("TALK")
+    local row = talks[#talks] or ""
+    Check("a refused offer accepted by hand has its reason", row:find("before JustQuest decided", 1, true) == nil
+        and row:find('you accept 436', 1, true) ~= nil and row:find("ShouldAcceptQuest", 1, true) ~= nil, true)
+end
+do  -- closing an offer that was just accepted is not a second step
+    local w = Recorded()
+    w.capture.SetEnabled(true)
+    w:Panel("QUEST_DETAIL", 1)
+    w:Wait(0.3)
+    w.inLog[1] = true
+    w:Fire("QUEST_ACCEPTED", 1)
+    w:Wait(0.3)
+    w:ClosePanel()
+    w:Wait(20)
+    local row = w:Rows("TALK")[1] or ""
+    Check("one accept is one step", w:Saved()[1].counts["auto steps"], 1)
+    Check("...with its outcome", row:find('accept 1 "Test quest" 0.00s => accepted 1', 1, true) ~= nil, true)
+end
+do  -- hours of it stay within the cap
+    local w = Recorded()
+    w.capture.SetEnabled(true)
+    for i = 1, 7000 do
+        w.capture.Mark("note " .. i)
+    end
+    local rows = w:Saved()[1].rows
+    Check("rows are capped", #rows <= 6100, true)
+    Check("...keeping the newest", rows[#rows]:find("note 7000", 1, true) ~= nil, true)
+    Check("...and saying what was lost", w:Saved()[1].dropped > 0, true)
 end
 
 assert(#failures == 0, #failures .. " failed: " .. table.concat(failures, " | "))

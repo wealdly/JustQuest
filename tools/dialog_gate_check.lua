@@ -57,7 +57,7 @@ local modules = {
     Config = { Get = function(_, key) return settings[key] end },
     SafetyEngine = { ShouldAcceptQuest = function(questID) return questID ~= 6 end },  -- 6 = type off
 }
-local ns = { Database = { BLOCKED_QUESTS = {} }, Constants = { TIMING = {}, COLORS = { EMPHASIS = "|cffffd100" } } }
+local ns = { Database = { BLOCKED_QUESTS = {} }, Constants = { TIMING = { DIALOG_ANSWER_WAIT = 0.2, DIALOG_REPLY_WAIT = 1.0 }, COLORS = { EMPHASIS = "|cffffd100" } } }
 ns.Core = {
     RegisterModule = function(name, m) modules[name] = m end,
     GetModule = function(name) return modules[name] end,
@@ -84,7 +84,7 @@ end
 Load("Services/Services.lua")
 Load("Engines/QuestEngine.lua")
 local Services, QuestEngine = modules.Services, modules.QuestEngine
-Services.SetupFastModeHooks()
+Services.SetupDialogHooks()
 
 -- ---------------------------------------------------------------- 1. early filter
 ns.Database.BLOCKED_QUESTS[2] = true
@@ -175,7 +175,7 @@ Services.Debug = function(m, msg)  -- surface errors the timer wrapper would swa
 end
 
 UnitIsDeadOrGhost = function() return false end
-settings.enabled, settings.fastMode = true, false
+settings.enabled = true
 modules.SafetyEngine.IsBusy = function() return false end
 local options = { {}, {} }
 C_GossipInfo.GetOptions = function() return options end
@@ -232,7 +232,6 @@ check("poll stops once nothing has been open past the gap", dispatches, before)
 advance(20); dispatches = 0
 local closes = 0
 C_GossipInfo.CloseGossip = function() closes = closes + 1 end
-settings.fastMode = true
 options, rawActive, rawAvailable = {}, {}, {}
 
 -- Turn-in: quest frame closes, NPC's dialog takes 1.5s to come back EMPTY, quest lands at ~3s.
@@ -246,11 +245,11 @@ advance(0.4)
 check("follow-up quest picked up ~3s after the turn-in", dispatches >= 1, true)
 advance(20); dispatches = 0
 
--- Long after any progress, an empty page IS flavor and closes (fast mode).
+-- Long after any progress, an empty page is there to read.
 rawAvailable = {}
 Services.CoalescedGossipPass("gossip_show", 0.05)
 advance(0.3)
-check("empty page closes once no follow-up is expected", closes, 1)
+check("empty page stays open once no follow-up is expected", closes, 0)
 advance(20)
 
 -- The real QuestEngine.OnGossipShow holds gossip delegation (vendor / chatter) while the

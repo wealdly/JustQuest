@@ -43,7 +43,7 @@ When it leaves a dialog alone, a note at the bottom of the panel says why.
 
 **LFG Quick Start** - Auto-enters the specific-dungeon queue when you walk into a dungeon solo. Configurable per dungeon.
 
-**Fast Mode** - Hides quest and gossip frames while automation runs, so a turn-in loop doesn't flash the screen at you. They come back instantly when you hold a modifier.
+**Windows only when you need them** - Quest and NPC windows stay out of sight while they're answered, so a turn-in loop doesn't flash the screen at you. One appears as soon as it needs you or you hold a modifier.
 
 **Companion addons** - JustGear gives gear upgrade advice and compares gear rewards for JustQuest (without it, rewards go by item level on Retail and are left to you on WoW Forever). JustShare shares your quests with your party. JustPawn adds Pawn adjustments, including an item-level weight.
 

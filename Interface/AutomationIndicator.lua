@@ -1,6 +1,6 @@
 -- AutomationIndicator.lua - the "still working" notice shown while automation is running.
 --
--- Automation is mostly invisible: fast mode hides the quest/gossip panel outright, and
+-- Automation is mostly invisible: the quest/gossip panel is hidden while it is answered, and
 -- even with the panel up, a step waiting on the server looks identical to a frozen addon.
 -- This is the smallest thing that tells the player the difference.
 --
@@ -18,7 +18,7 @@ local ADDON_NAME, JustQuest = ...
 local AutomationIndicator = {}
 
 -- Long enough that ordinary automation never shows it. Quick steps staying silent is the
--- entire point of fast mode; only a step that has actually stalled is worth announcing.
+-- entire point; only a step that has actually stalled is worth announcing.
 local SHOW_AFTER  = 0.6
 local SPIN_PERIOD = 0.1
 -- Give up eventually. Stuck-state recovery gets many attempts inside this window, so

@@ -160,9 +160,14 @@ repeat history and the failed-menu fingerprint clear only where a conversation r
 | `QUEST_COMPLETE` | `QUEST_TURNED_IN` | 0.16s |
 | `QUEST_DETAIL` | `QUEST_ACCEPTED` | 0.35s |
 
-- The server is the wait. `STEP_PACE` (0.25s) has mostly run out by the time a window opens, so
-  lowering it saves next to nothing here. `GOSSIP_EVENT_DISPATCH` is added in full to a menu
-  that arrives after the pace, so it is kept to about a frame. Not 0: it seeds the poll's back-off.
+- The server is the wait. There is no pause between steps; `GOSSIP_EVENT_DISPATCH` is added in
+  full to every menu, so it is kept to about a frame. Not 0: it seeds the poll's back-off.
+- Dialogs are hidden (alpha 0) in their OnShow while they are answered, always with a deadline:
+  `DIALOG_ANSWER_WAIT` (0.2s) after a window or quest page opens, `DIALOG_REPLY_WAIT` (1.0s) after
+  each step (`Services.NoteStep`). Whatever leaves a window to the player reveals it at once
+  (`EndProcessing` with a non-continuing reason, a pass that found nothing). The deadline timer is
+  not an `AUTOMATION_TIMERS` key, so a teardown cannot strand a hidden window, and OnHide resets
+  the alpha. Replaced Fast Mode and the 0.25s step pace, which existed to even out the flashing.
 - **`QUEST_ACCEPTED` can land after the NPC's next menu.** So an offer is stamped when it is picked
   (`recentAcceptAttempts`) and cleared when any quest window opens (`NoteWindowOpened`: a
   repeatable hand-in opens its progress page), the follow-up hold starts at `AcceptQuest`, and
@@ -526,8 +531,7 @@ GOSSIP_PER_NPC_TTL = 0.30  -- Prevent repeat automation on same NPC
 -- Reinteraction check delay
 REINTERACT_CHECK_DELAY = 0.50  -- Check if NPC needs re-interaction
 
--- Fast Mode halves the step delays (Services.GetTiming); there is no other speed setting
-delay = fastMode and BASE_DELAY * 0.5 or BASE_DELAY
+-- There is no speed setting: delays are Constants.TIMING, read through Services.GetTiming
 ```
 
 ### 5. Quest/Gossip Option Filtering
@@ -801,6 +805,25 @@ cancels the step at that moment loses it unless something asks again:
 
 The hold after a turn-in belongs to one NPC (`Services.NoteProgress` / `IsFollowUpExpected`).
 Offline coverage: `Tests/MissedSteps.lua`.
+
+---
+
+### Pitfall 9: Options and Quests That Commit on the Click
+
+Some calls skip a prompt or window the player would expect:
+
+- A battlemaster option joins the queue: `BATTLEFIELDS_SHOW` makes the client call
+  `C_PvP.JoinBattlefield`. Seen on Forever with option 96608, "I wish to join the battle!", icon
+  132051 (BattleMasterGossipIcon), `selectOptionWhenOnlyOption` false.
+- `AcceptQuest()` skips `CONFIRM_ACCEPT_PVP_QUEST`, which the Accept button shows when
+  `QuestFlagsPVP()` is true.
+
+`gossipOptionID` equals `GossipIndex` in the wago.tools table GossipNPCOption, whose
+`GossipNpcOption` column is the real option type (`Enum.GossipNpcOption`); the in-game API does
+not expose it. `Database/BlockedContent.lua` `COMMITTING_OPTIONS` is built from it. Dungeon
+finder options (20) only open the finder, and innkeeper, talent and spirit healer options (5, 11,
+4) are followed by the game's own prompt, so they are not listed. File IDs for icons are in
+ManifestInterfaceData. If the client clicks a lone flagged option itself, no addon can stop it.
 
 ## Event Timing Diagram
 

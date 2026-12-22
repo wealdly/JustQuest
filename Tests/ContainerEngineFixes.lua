@@ -175,7 +175,6 @@ end
 -- check's delay, or the open stays "in flight" (blocking quest-item starts) until a later scan.
 do
     local c = Context({ { 600, 3 } })
-    c.config.Set(nil, "fastMode", false)
     c.ns.Constants.TIMING.CONTAINER_THROTTLE = 1.5
     c.engine.OpenBagContainers()
     Equal(#c.attempts, 1, "first box used")
@@ -187,7 +186,6 @@ end
 -- Opening Delay and Timing Multiplier are gone: a value saved by an older version is ignored.
 do
     local c = Context({ { 600, 1, true }, { 700, 1 } })
-    c.config.Set(nil, "fastMode", false)
     c.config.Set("containers", "throttleDelay", 2.0)
     c.config.Set("advanced", "timingMultiplier", 2.0)
     c.engine.OpenBagContainers()

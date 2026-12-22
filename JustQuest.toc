@@ -5,7 +5,7 @@
 ## Version: 4.2.2
 ## License: GPL-3.0-or-later
 ## IconTexture: Interface/Icons/INV_Misc_Book_09
-## SavedVariables: JustQuestDB
+## SavedVariables: JustQuestDB, JustQuestCapture
 ## OptionalDeps: Ace3, Questie, QuestieDB
 
 # External Libraries
@@ -24,6 +24,7 @@ Core\Config.lua
 
 # Shared Services
 Services\Services.lua
+Services\Capture.lua
 Services\GameData.lua
 
 # Database Tables

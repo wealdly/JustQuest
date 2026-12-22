@@ -101,9 +101,8 @@ local state = {
 -- A server-driven menu re-show or close lands within a few tenths of a second of our own
 -- selection. Anything slower is a human coming back to the NPC, i.e. a NEW conversation.
 --
--- Deliberately NOT in Constants.TIMING: everything there is scaled by GetTiming, which
--- halves in fast mode - and this is not a delay we choose, it classifies observed server
--- behaviour. Halving it would start misreading re-shows as new conversations.
+-- Not in Constants.TIMING: this is not a delay we choose, it classifies observed server
+-- behaviour.
 local RESHOW_WINDOW = 2.0
 
 -- The arithmetic behind "is this event still part of the conversation we were driving".
@@ -168,23 +167,30 @@ end
 -- Option Classification
 -- ============================================================
 
--- Gossip icons associated with NPC services (empirically verified fileIDs).
+-- Gossip icons associated with NPC services. Names are the client's own file names
+-- (wago.tools ManifestInterfaceData); the last two are ordinary spell/item icons.
 -- Used as a fallback when selectOptionWhenOnlyOption is ambiguous.
 local SERVICE_ICONS = {
-    [132046] = true,  -- BankerGossipIcon
-    [132047] = true,  -- BattlemasterGossipIcon
-    [132049] = true,  -- BinderGossipIcon (innkeeper set-home)
-    [132050] = true,  -- Banker variant (deposit box)
-    [132051] = true,  -- Binder variant
-    [132056] = true,  -- PetitionGossipIcon
+    [132049] = true,  -- AvailableQuestIcon
+    [132050] = true,  -- BankerGossipIcon
+    [132056] = true,  -- TabardGossipIcon
     [132057] = true,  -- TaxiGossipIcon
     [132058] = true,  -- TrainerGossipIcon
-    [132059] = true,  -- TabardGossipIcon
+    [132059] = true,  -- UnlearnGossipIcon (the game asks before the reset)
     [132060] = true,  -- VendorGossipIcon
-    [132061] = true,  -- Taxi variant
-    [132147] = true,  -- Binder variant (innkeeper)
-    [133784] = true,  -- Trainer variant
+    [132147] = true,  -- Ability_DualWield
+    [133784] = true,  -- INV_Misc_Coin_01
 }
+
+-- Options that commit the player on the click itself. A battlemaster looks like a service, but
+-- the client joins the queue as soon as the option is taken (BATTLEFIELDS_SHOW ->
+-- PVP_TryQueueForBattlefield). The icon covers battlemasters newer than the ID list.
+local BATTLEMASTER_ICON = 132051  -- BattleMasterGossipIcon
+local COMMITTING_OPTIONS = JustQuest.Database and JustQuest.Database.COMMITTING_OPTIONS or {}
+local function IsCommittingOption(option)
+    return option.icon == BATTLEMASTER_ICON
+        or (option.gossipOptionID and COMMITTING_OPTIONS[option.gossipOptionID]) == true
+end
 
 -- The plain speech-bubble icon (GossipGossipIcon) marks conversation: "Tell me about…",
 -- "What happened here?" - options that lead to flavor text. Anything else (trainer,
@@ -216,14 +222,15 @@ end
 
 -- Returns true for options that DO something when clicked rather than navigating
 -- conversation: they grant listed rewards (option.rewards), cast/teach a spell
--- (option.spellID), or play a movie (server-set PlayMovieLabelPrepend flag - the
--- "(Movie)" label). The traverse pass must not click these: claiming a reward or
--- starting a cinematic answers a decision the player never saw. They surface for
--- manual choice instead (whitelist still overrides - that pass runs first).
+-- (option.spellID), join a queue or the like (IsCommittingOption), or play a movie
+-- (server-set PlayMovieLabelPrepend flag - the "(Movie)" label). The traverse pass must
+-- not click these: claiming a reward or starting a cinematic answers a decision the player
+-- never saw. They surface for manual choice instead (whitelist still overrides - that pass runs first).
 local MOVIE_FLAG = (Enum and Enum.GossipOptionRecFlags and Enum.GossipOptionRecFlags.PlayMovieLabelPrepend) or 4
 local function IsActionOption(option)
     if not option then return false end
     if option.spellID then return true end
+    if IsCommittingOption(option) then return true end
     if option.rewards and #option.rewards > 0 then return true end
     if option.flags and bit and bit.band and bit.band(option.flags, MOVIE_FLAG) ~= 0 then
         return true
@@ -414,11 +421,12 @@ local function HandleGossip(snapshot)
 
     -- PRIORITY 2 - QUEST OPTIONS: gossip entries flagged as quest-linked (server
     -- QuestLabelPrepend flag, with a localized "(Quest)" text fallback). Safe to take
-    -- at any option count; the quest itself is gated by QUEST_DETAIL safety. ForceGossip
+    -- at any option count; the quest itself is gated by QUEST_DETAIL safety (an option that
+    -- commits on the click has no such gate, so it is left out). ForceGossip
     -- is the exception: it explicitly asks the player to make the menu choice.
     if not forceGossip then
         for _, option in ipairs(available) do
-            if IsQuestOption(option)
+            if IsQuestOption(option) and not IsCommittingOption(option)
                and TrySelectSafeOption(option, safetyEngine, services) then
                 -- No repump here: SelectOption already queued the (seeded) post-selection check.
                 safetyEngine.EndProcessing("quest_option_selected")
@@ -436,8 +444,8 @@ local function HandleGossip(snapshot)
 
     -- A menu holding a blacklisted option (teleport/portal/campaign-skip ship by
     -- default) is a real decision, not navigation filler. Traversing past it by taking
-    -- some OTHER option answers it for the player by omission, and in fast mode the menu
-    -- is hidden, so they never see the option was offered at all. Like ForceGossip, it
+    -- some OTHER option answers it for the player by omission, and the menu
+    -- can be hidden, so they never see the option was offered at all. Like ForceGossip, it
     -- stops the traverse and surfaces the menu.
     local hasUnsafeOption = false
     for _, option in ipairs(available) do
@@ -502,7 +510,7 @@ local function HandleGossip(snapshot)
     --   • any other non-conversation option, when it is the ONLY option and we aren't
     --     grouped in an instance.
     -- Never conversation (speech-bubble / no icon): that opens flavor text the player came
-    -- to read. Never reward/spell/movie options, never quest-flagged options (the quest pass
+    -- to read. Never reward/spell/movie/queue options, never quest-flagged options (the quest pass
     -- deliberately leaves them on forced menus), never while the NPC has quest work pending
     -- (counting only quests we'd act on, so an unfinished quest doesn't block a flight
     -- master). TrySelectSafeOption still applies blacklist and repeat protection.
@@ -536,7 +544,7 @@ local function HandleGossip(snapshot)
     end
 
     -- Say WHY in the panel itself. Unsafe/forced menus get a note in both modes (rare,
-    -- and the reason is invisible otherwise - in fast mode the frame just materializes).
+    -- and the reason is invisible otherwise - a hidden frame just materializes).
     -- The action/generic notes are aggressive-only: in conservative mode every
     -- multi-option menu surfaces, and a note on all of them is noise, not signal.
     -- nil clears any earlier note instead of letting it misdescribe this menu.
@@ -559,7 +567,7 @@ local function HandleGossip(snapshot)
             end
             for _, option in ipairs(available) do
                 if IsActionOption(option) then
-                    note = note or "Contains a reward or event option"
+                    note = note or "Contains a reward, event or queue option"
                     break
                 end
             end
@@ -592,7 +600,7 @@ function GossipEngine.HasFollowUpOption(snapshot)
            and not safetyEngine.WasSelected(option.gossipOptionID or option.orderIndex)
            and not safetyEngine.IsBlacklisted(option) then
             if safetyEngine.IsWhitelisted(option) then return false end
-            found = found or IsQuestOption(option)
+            found = found or IsQuestOption(option) and not IsCommittingOption(option)
         end
     end
     return found
@@ -600,7 +608,7 @@ end
 
 -- The other dead end: the walk stepped onto a terminal flavor page (text, no options,
 -- no quests). That path never reaches HandleGossip - DispatchContent bails on "no
--- actionable content" and (fast mode) closes the page - so Services reports it here.
+-- actionable content" - so Services reports it here.
 function GossipEngine.MarkConversationConcluded()
     local services = GetServices()
     local guid = services and services.SafeCall(UnitGUID, "npc")
@@ -654,9 +662,10 @@ function GossipEngine.OnGossipClosed(interactionIsContinuing)
     JustQuest._legacyGreetingPolling = nil
     state.closedSinceSelect = true
 
-    -- Restore frames when gossip closes (fast mode may have hidden them)
+    -- Restore frames when the conversation closes. Not when it goes on: the quest page it leads
+    -- to can be up already, hidden while it is answered.
     local services = GetServices()
-    if services and services.RestoreAutomationFrames then
+    if not interactionIsContinuing and services and services.RestoreAutomationFrames then
         services.RestoreAutomationFrames()
     end
 
@@ -679,8 +688,7 @@ function GossipEngine.OnGossipClosed(interactionIsContinuing)
     -- its own repeat history and chain depth each cycle and walks without bound.
     --
     -- This is a TIMESTAMP, not a consumable flag, and that is the whole point: one
-    -- logical close can raise GOSSIP_CLOSED more than once (fast mode closing a flavor
-    -- page itself, plus the server's own close). A flag got spent by the first event, so
+    -- logical close can raise GOSSIP_CLOSED more than once. A flag got spent by the first event, so
     -- the second read as "player left" and reset every guard at once - repeat history,
     -- failed-menu fingerprint and chain depth together - which re-armed the option just
     -- taken and spun the whole thing. A timestamp gives the same answer however many
@@ -754,7 +762,7 @@ function GossipEngine.OnTargetChanged()
         return
     end
 
-    -- Restore frames on target change (fast mode may have hidden them)
+    -- Restore frames on target change (they may be hidden)
     if services and services.RestoreAutomationFrames then
         services.RestoreAutomationFrames()
     end

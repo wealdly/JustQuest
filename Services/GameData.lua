@@ -280,8 +280,10 @@ function GameData.IsCollectibleKnown(itemInfo)
         return nil
     end
     
-    if itemInfo.isToy and C_ToyBox then
-        return C_ToyBox.HasToy(itemID) == true
+    if itemInfo.isToy then
+        -- A global: C_ToyBox has no ownership check. Unreadable stays unknown, as for pets.
+        if not PlayerHasToy then return nil end
+        return PlayerHasToy(itemID) == true
     end
     
     return false

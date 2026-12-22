@@ -49,9 +49,9 @@ JustQuest is designed to be safe by default - it won't blindly click through eve
 
 ## Features
 
-### Fast Mode
+### Windows Only When You Need Them
 
-Hides quest and gossip frames during automation for a seamless experience. Frames are instantly restored when you hold a modifier key or automation halts.
+Quest and NPC windows JustQuest is answering stay out of sight. One appears as soon as it needs you, when you hold a modifier key, or if it hasn't been answered within a moment.
 
 ### Smart Reward Selection
 
@@ -103,8 +103,10 @@ JustQuest sticks to quests and NPCs. These separate addons cover the rest, and e
 /jq config       - Open settings panel
 /jq status       - Show current status
 /jq debug [on|off] - Toggle debug logging
+/jq capture [on|off]
+                 - Record what automation does during play; stays on until switched off
+/jq mark <note>  - Flag something odd in the recording
 /jq inspect      - Inspect current NPC/quest frame state
-/jq fast         - Toggle fast mode
 /jq delve        - Delve automation options
 /jq torghast     - Torghast options (anima powers, climb)
 /jq container add|remove|block|unblock|list <itemID>

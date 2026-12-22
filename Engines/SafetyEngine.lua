@@ -154,7 +154,7 @@ function SafetyEngine.Initialize()
 
     -- Periodic stuck-state recovery
     if services and services.ScheduleRepeating then
-        -- 0.5s, not 1s. Both the fast-mode frame reveal and stall recovery only happen on
+        -- 0.5s, not 1s. Both the backup frame reveal and stall recovery only happen on
         -- this tick, so the tick interval is added to each of their thresholds as jitter:
         -- at 1Hz a frame that should reveal at 0.75s could stay invisible until 1.75s,
         -- which is the "it's stuck, walk away to clear it" window. Halving the tick
@@ -162,15 +162,14 @@ function SafetyEngine.Initialize()
         -- IDLE with no frame open, so the extra wakeups cost nothing measurable.
         services.ScheduleRepeating("safety_stuck_state_recovery", 0.5, function()
             -- The currency-spend prompt is a deliberate, open-ended wait on the
-            -- player; its popup is the interaction surface, so leave the frame
-            -- hidden behind it and never time it out.
+            -- player; its popup is the interaction surface, so never time it out.
             if SafetyEngine.IsWaitingOnPlayer() then return end
 
             local timeSinceActivity = GetTime() - (JustQuest._lastProcessingTime or 0)
             local frameOpen = services.IsInteractionFrameOpen()
 
-            -- Fast-mode visibility guarantee: fast mode hides the quest/gossip frame
-            -- (alpha 0) while automating. If a frame is still open after automation
+            -- Backup visibility guarantee: the quest/gossip frame is hidden (alpha 0) while
+            -- automation answers it, and Services reveals it when its time is up. If a frame is still open after automation
             -- has gone quiet for ~0.75s - stalled while BUSY, or settled into IDLE
             -- with the frame left for the player (manual pick, leftover gossip) - it
             -- must be revealed; otherwise it stays invisible and un-clickable (the
@@ -307,6 +306,14 @@ end
 -- Quest Safety
 -- ============================================================
 
+-- Quests the game said would flag the player for PvP. Only an open offer can tell
+-- (QuestFlagsPVP), and AcceptQuest() skips the prompt the Accept button shows, so the answer is
+-- kept: without it a declined offer would be picked again from the next menu.
+local flagsForPvP = {}
+function SafetyEngine.NoteFlagsForPvP(questID, flags)
+    flagsForPvP[questID] = flags or nil
+end
+
 function SafetyEngine.ShouldAcceptQuest(questID, frequency)
     local config = GetConfig()
     local services = GetServices()
@@ -316,6 +323,8 @@ function SafetyEngine.ShouldAcceptQuest(questID, frequency)
     if not questID or services.IsQuestBlocked(questID) then
         return false
     end
+
+    if flagsForPvP[questID] and not config.Get("quest", "acceptPvP") then return false end
 
     -- Warband account-wide completion check
     if not config.Get("quest", "acceptAccountCompleted") then
@@ -407,8 +416,8 @@ function SafetyEngine.BeginProcessing(reason)
     return true
 end
 
--- Reasons that mean "automation acted and CONTINUES to the next step" - in fast
--- mode the frame stays hidden through these so it doesn't flicker visible between
+-- Reasons that mean "automation acted and CONTINUES to the next step" - the
+-- frame stays hidden through these so it doesn't flicker visible between
 -- a turn-in and the next quest. Every other end reason (manual halt, nothing
 -- auto-selectable, recovery, currency cancel) reveals the frame: the player needs
 -- to see it because input is required or automation failed.
@@ -422,8 +431,8 @@ local CONTINUING_REASONS = {
 }
 
 function SafetyEngine.EndProcessing(reason, shouldRepump)
-    -- Restore frame visibility unless this is a continuing step (fast mode hides
-    -- frames mid-automation; outside fast mode this is a no-op, alpha already 1).
+    -- Restore frame visibility unless this is a continuing step (frames are hidden
+    -- mid-automation).
     local services = GetServices()
     if services and services.RestoreAutomationFrames and not CONTINUING_REASONS[reason or ""] then
         services.RestoreAutomationFrames()

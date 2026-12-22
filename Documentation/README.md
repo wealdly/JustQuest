@@ -22,6 +22,7 @@ order live in [JustQuest.toc](../JustQuest.toc).
 | Architecture, module access, safety patterns | [.github/copilot-instructions.md](../.github/copilot-instructions.md) |
 | Code patterns | [STYLE_GUIDE.md](STYLE_GUIDE.md), [STYLE_GUIDE_AI.md](STYLE_GUIDE_AI.md) |
 | Debug output and messages | [OUTPUT_SYSTEM.md](OUTPUT_SYSTEM.md) |
+| Recording a play session (`/jq capture`) and reading it | [OUTPUT_SYSTEM.md](OUTPUT_SYSTEM.md#session-capture) |
 | Quest and gossip frame behavior | [QUEST_GOSSIP_FRAME_MODEL.md](QUEST_GOSSIP_FRAME_MODEL.md) |
 | Container data | [wow_item_csv/README.md](wow_item_csv/README.md) |
 

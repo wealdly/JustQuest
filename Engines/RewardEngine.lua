@@ -71,6 +71,29 @@ local function RequestRewardItemData(numChoices)
     end
 end
 
+local LAST_WORN_SLOT = 18
+
+--- Whether everything worn has its item data. Gear rewards are held against it, and right after
+--- login it can still be loading: judged then, the reward goes to the player for no reason.
+--- GetItemInfo requests what is missing.
+local function WornGearLoaded()
+    local loaded = true
+    for slot = 1, LAST_WORN_SLOT do
+        local link = GetInventoryItemLink and GetInventoryItemLink("player", slot)
+        if link and not GetItemInfo(link) then loaded = false end
+    end
+    return loaded
+end
+
+local function OffersGear(numChoices)
+    for i = 1, numChoices do
+        local link = GetQuestItemLink and GetQuestItemLink("choice", i)
+        local equipSlot = link and select(9, GetItemInfo(link))
+        if equipSlot and JustQuest.Constants.EQUIPMENT_SLOTS[equipSlot] then return true end
+    end
+    return false
+end
+
 -- ============================================================
 -- Choice Count Cross-Check
 -- ============================================================
@@ -80,6 +103,8 @@ end
 -- The quest log has carried the same reward data since the quest was accepted, so it is the
 -- second opinion: more choices there than the panel admits to means the panel isn't ready.
 -- 0 when the log can't say (quest never in the log, data not loaded): no second opinion.
+-- Seen on Forever after a /reload: a panel with none of its 2 choices, and a log that didn't
+-- list them either. Claiming on none is refused by the server, so nothing is lost by it.
 local function LogChoiceCount()
     local questID = GetQuestID and GetQuestID() or 0
     if questID == 0 or not GetNumQuestLogChoices then return 0 end
@@ -87,8 +112,17 @@ local function LogChoiceCount()
     return ok and tonumber(count) or 0
 end
 
+-- Forever can leave out any number of them, so there even 2 of 3 is not the whole panel.
 local function ChoiceCountPending(numChoices)
-    return numChoices <= 1 and LogChoiceCount() > 1
+    if numChoices > 1 and not JustQuest.Constants.IS_FOREVER then return false end
+    local listed = LogChoiceCount()
+    return listed > 1 and listed > numChoices
+end
+
+-- One choice on Forever may be all that is left of several, and claiming it gives up the others
+-- for good. The log can be short of the same ones, so its agreement proves nothing: the player's call.
+local function LoneChoiceUnsafe(numChoices)
+    return numChoices == 1 and JustQuest.Constants.IS_FOREVER
 end
 
 -- ============================================================
@@ -125,6 +159,8 @@ function RewardEngine.ProcessQuestReward(fresh)
     if countPending and services.Debug then
         services.Debug("Rewards", string.format(
             "Panel reports %d choice(s) but the quest log lists more - choices not in yet", numChoices))
+    elseif numChoices <= 1 and services.Debug then
+        services.Debug("Rewards", string.format("%d choice(s), quest log %d", numChoices, LogChoiceCount()))
     end
 
     if numChoices <= 1 and not countPending then
@@ -136,7 +172,14 @@ function RewardEngine.ProcessQuestReward(fresh)
     -- GetItemInfo returns nil on first call for uncached items, which causes
     -- wrong quality/value reads and incorrect reward selection.
     local allCached, loadedCount = AreRewardItemsCached(numChoices)
-    if countPending or not allCached then
+    local wornPending = not countPending and allCached and config and config.Get("quest", "autoReward")
+        and not config.Get("quest", "simpleRewardMode")
+        and OffersGear(numChoices) and not WornGearLoaded()
+    -- Worn gear is only waited for so long: the comparison then says itself what it is missing.
+    if wornPending and rewardWaitStart and GetTime() - rewardWaitStart >= REWARD_WAIT_MAX then
+        wornPending = false
+    end
+    if countPending or not allCached or wornPending then
         RequestRewardItemData(numChoices)
         rewardWaitStart = rewardWaitStart or GetTime()
         local waited = GetTime() - rewardWaitStart
@@ -144,8 +187,12 @@ function RewardEngine.ProcessQuestReward(fresh)
         if waited < REWARD_WAIT_MAX then
             if services.Debug then
                 services.Debug("Rewards", string.format(
-                    "Item data not ready (%d/%d cached, %.2fs waited) - re-checking on arrival or in %.2fs",
-                    loadedCount, numChoices, waited, REWARD_RETRY_DELAY))
+                    "Item data not ready (%d/%d cached%s, %.2fs waited) - re-checking on arrival or in %.2fs",
+                    loadedCount, numChoices, wornPending and ", worn gear still loading" or "", waited,
+                    REWARD_RETRY_DELAY))
+            end
+            if config and not config.Get("quest", "autoReward") then
+                services.RestoreAutomationFrames()  -- the choice will be the player's either way
             end
             processingReward = false  -- Allow re-entry on retry/QUEST_ITEM_UPDATE
             if services.ScheduleOnce then
@@ -170,7 +217,7 @@ function RewardEngine.ProcessQuestReward(fresh)
                     -- any other quest window.
                     if services.IsBlockedForNow() then
                         JustQuest._lastProcessingTime = GetTime()
-                        services.RestoreAutomationFrames()  -- fast mode: not hidden for as long as it is up
+                        services.RestoreAutomationFrames()  -- not hidden for as long as it is up
                         services.ScheduleOnce("reward_data_retry", REWARD_RETRY_DELAY, Retry)
                         return
                     end
@@ -267,6 +314,11 @@ function RewardEngine.SelectReward(choiceIndex)
             services.Debug("Rewards", "Quest requires payment (" .. moneyRequired .. " copper) — halting for manual confirmation")
         end
         RewardEngine.HaltForManualSelection("expensive_quest_requires_payment")
+        return
+    end
+
+    if LoneChoiceUnsafe(numChoices) then
+        RewardEngine.HaltForManualSelection("single_choice_unconfirmed")
         return
     end
 

@@ -145,6 +145,7 @@ local function Gear(forever, compare)
     end
     -- An item-level 100 chest is worn; the reward chest is item level 50.
     c.worn[5], c.ilvl["item:900"] = "item:900", 100
+    c:Add(900, { slot = "INVTYPE_CHEST", class = 4 })
     function c:Compare(link, slot, level)
         return self.reward.CompareWithEquipped({ itemLink = link or "item:1", isEquippable = true,
             equipSlot = slot or "INVTYPE_CHEST", itemLevel = level or 50 })

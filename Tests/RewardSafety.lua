@@ -189,6 +189,13 @@ for _, simple in ipairs({ false, true }) do
         Equal(c.selected[1], 2)
     end)
 end
+Test("a choice that is always the player's does not wait out of sight for item data", function()
+    local c = Context()
+    c.config.quest.autoReward = false
+    c.items[2].uncached = true
+    c.reward.ProcessQuestReward(true)
+    Equal(c.restored, true)
+end)
 Test("a popup during the data wait does not lose the reward", function()
     local c = Context()
     c.items[2].uncached = true
@@ -197,7 +204,7 @@ Test("a popup during the data wait does not lose the reward", function()
     c.items[2].uncached = false
     c.timers.reward_data_retry()
     Equal(c.reason, nil)
-    Equal(c.restored, true)  -- fast mode: the window is not kept hidden behind the popup
+    Equal(c.restored, true)  -- the window is not kept hidden behind the popup
     c.popup = false
     c.timers.reward_data_retry()
     Equal(#c.selected, 1)
@@ -278,13 +285,15 @@ Test("disabled multi-choice automation still leaves the choice untouched", funct
     Equal(c.reason, "auto_reward_disabled")
 end)
 for _, forever in ipairs({ true, false }) do
-    Test("single special reward preserves automatic claim, Forever=" .. tostring(forever), function()
+    -- On Forever a lone choice may be all that is left of several the game failed to list.
+    Test("single choice is claimed on Retail only, Forever=" .. tostring(forever), function()
         local c = Context(forever)
         c.choices = 1
         c.config.quest.autoReward = false
         c:Add(1, { class = 9 })
         c.reward.ProcessQuestReward(true)
-        Equal(c.selected[1], 1)
+        Equal(c.selected[1], not forever and 1 or nil)
+        Equal(c.reason, forever and "single_choice_unconfirmed" or nil)
     end)
     Test("multi-choice recipe protection applies, Forever=" .. tostring(forever), function()
         local c = Context(forever)
@@ -346,6 +355,20 @@ for _, early in ipairs({ 0, 1 }) do
         Equal(c.reason, "reward_choices_not_loaded")
     end)
 end
+Test("two of three choices are not the whole panel on Forever", function()
+    local c = Context()
+    c.choices, c.logChoices = 2, 3
+    c.reward.ProcessQuestReward(true)
+    Equal(#c.selected, 0)
+    c.now = c.now + 2
+    c.timers.reward_data_retry()
+    Equal(#c.selected, 0)
+    Equal(c.reason, "reward_choices_not_loaded")
+    local r = Context(false)
+    r.choices, r.logChoices = 2, 3
+    r.reward.ProcessQuestReward(true)
+    Equal(#r.selected, 1)
+end)
 Test("early choice count resolving to ordinary rewards is still ranked", function()
     local c = Context()
     c.choices, c.logChoices = 0, 2
@@ -355,18 +378,21 @@ Test("early choice count resolving to ordinary rewards is still ranked", functio
     c.timers.reward_data_retry()
     Equal(c.selected[1], 2)
 end)
-Test("agreeing quest log leaves single and guaranteed rewards automatic", function()
+Test("agreeing quest log leaves guaranteed rewards automatic, not a lone choice on Forever", function()
     local c = Context()
     c.choices, c.logChoices = 1, 1
     c.reward.ProcessQuestReward(true)
-    Equal(c.selected[1], 1)
+    Equal(#c.selected, 0)
+    Equal(c.reason, "single_choice_unconfirmed")
+    c.reward.SelectReward(1)
+    Equal(#c.selected, 0)
     local d = Context()
     d.choices, d.logChoices = 0, 0
     d.reward.ProcessQuestReward(true)
     Equal(d.selected[1], 0)
 end)
 Test("quest outside the log or a failing log read is no second opinion", function()
-    local c = Context()
+    local c = Context(false)
     c.choices, c.logChoices, c.questID = 1, 3, 0
     c.reward.ProcessQuestReward(true)
     Equal(c.selected[1], 1)
@@ -375,6 +401,37 @@ Test("quest outside the log or a failing log read is no second opinion", functio
     d.env.GetNumQuestLogChoices = function() error("no such quest") end
     d.reward.ProcessQuestReward(true)
     Equal(d.selected[1], 0)
+end)
+
+-- Right after login the worn piece the rewards are held against can still be loading.
+local function Wearing()
+    local c = Context()
+    c:Add(1, { slot = "INVTYPE_WRIST", class = 4 })
+    c:Add(2, { slot = "INVTYPE_WRIST", class = 4 })
+    c:Add(50, { slot = "INVTYPE_WRIST", class = 4, uncached = true })
+    c.env.GetInventoryItemLink = function(_, slot) return slot == 9 and "item:50" or nil end
+    c.env.JustGear = { API = { CompareReward = function(link)
+        if c.items[50].uncached then return { status = "unknown", reason = "item data unavailable" } end
+        return { isUpgrade = link == "item:2", reason = "class_stats_upgrade", pawnPercentUpgrade = 1 }
+    end } }
+    return c
+end
+Test("rewards wait for the worn gear they are compared with", function()
+    local c = Wearing()
+    c.reward.ProcessQuestReward(true)
+    Equal(#c.selected, 0)
+    Equal(c.reason, nil)
+    c.items[50].uncached = nil
+    c.timers.reward_data_retry()
+    Equal(c.selected[1], 2)
+end)
+Test("worn gear that never loads leaves the choice to the player", function()
+    local c = Wearing()
+    c.reward.ProcessQuestReward(true)
+    c.now = c.now + 2
+    c.timers.reward_data_retry()
+    Equal(#c.selected, 0)
+    Equal(c.reason, "gear_your_call")
 end)
 
 -- Item/ItemXItemEffect/ItemEffect joins, Forever 1.60.1.70790, wago.tools/db2.

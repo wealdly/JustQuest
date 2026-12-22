@@ -282,6 +282,9 @@ local function OnCinematicStart(canBeCancelled)
     if skippable and CinematicFrame_CancelCinematic then
         CinematicFrame_CancelCinematic()
     end
+    if _coreServices then
+        _coreServices.Debug("Movie", skippable and "Skipped a cinematic" or "Cinematic left playing: it can't be cancelled")
+    end
 end
 
 local function OnPlayMovie()
@@ -292,6 +295,7 @@ local function OnPlayMovie()
     -- hide + report finished). Pre-rendered movies are never vehicle transitions.
     if MovieFrame and MovieFrame.FinishMovie then
         MovieFrame:FinishMovie()
+        if _coreServices then _coreServices.Debug("Movie", "Skipped a movie") end
     end
 end
 
@@ -372,7 +376,7 @@ local function OnModifierStateChanged(_, down)
         local services = JustQuest.Core.GetModule("Services")
         
         -- Always restore frames when modifier is pressed.
-        -- Fast mode may have hidden them; player needs to see the UI to interact.
+        -- They may be hidden; player needs to see the UI to interact.
         if services and services.RestoreAutomationFrames then
             services.RestoreAutomationFrames()
         end
@@ -451,9 +455,9 @@ local CORE_METHODS = {
 -- Event Processing
 -- ============================================================
 
--- Quest-window events held to the normal-mode step pace, with the panel each one answers.
+-- Quest-window events, with the panel each one answers.
 -- Their handlers read the open frame (GetQuestID etc.) and take no event arguments.
-local PACED_EVENTS = {
+local QUEST_PAGES = {
     QUEST_DETAIL   = "QuestFrameDetailPanel",
     QUEST_PROGRESS = "QuestFrameProgressPanel",
     QUEST_COMPLETE = "QuestFrameRewardPanel",
@@ -481,7 +485,7 @@ local function ShouldProcessEvent(event)
     -- Single-pass automation gate (modifier keys, dead, vehicle, config, frames)
     if not services.ShouldAutomate() then
         -- Modifier key held: restore frames so player sees the UI.
-        -- Fast mode may have already hidden them via OnShow hook.
+        -- The OnShow hook may have already hidden them.
         services.RestoreAutomationFrames()
         return false
     end
@@ -566,8 +570,8 @@ local BLOCKED_RETRY = 0.25
 
 local function RetryPanel(event, questID)
     local services = _coreServices
-    services.ScheduleOnce("paced_" .. event, BLOCKED_RETRY, function()
-        local panel = _G[PACED_EVENTS[event]]
+    services.ScheduleOnce("blocked_" .. event, BLOCKED_RETRY, function()
+        local panel = _G[QUEST_PAGES[event]]
         if not (panel and panel:IsShown()) or GetQuestID() ~= questID then return end
         if services.IsPlayerDecisionOpen() then return end
         -- The player picked a reward by hand meanwhile: the hand-in is theirs.
@@ -591,7 +595,8 @@ end
 
 eventFrame:SetScript("OnEvent", function(self, event, ...)
     -- Before the gates: the server answered the pick even when the window is left to the player.
-    if PACED_EVENTS[event] then
+    if QUEST_PAGES[event] then
+        if _coreServices then _coreServices.NoteQuestPage() end
         local questEngine = JustQuest.Core.GetModule("QuestEngine")
         if questEngine and questEngine.NoteWindowOpened then questEngine.NoteWindowOpened() end
     end
@@ -600,7 +605,7 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
         return
     end
     
-    if (DIALOG_OPEN_EVENTS[event] or PACED_EVENTS[event]) and _coreServices then
+    if (DIALOG_OPEN_EVENTS[event] or QUEST_PAGES[event]) and _coreServices then
         JustQuest._dialogNPC = _coreServices.SafeCall(UnitGUID, "npc")
         if event == "QUEST_DETAIL" then
             local questEngine = JustQuest.Core.GetModule("QuestEngine")
@@ -628,27 +633,9 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
     end
     if type(dispatchInfo) ~= "table" then return end  -- "dispatch": handled above
 
-    local moduleName, methodName = dispatchInfo[1], dispatchInfo[2]
+    if QUEST_PAGES[event] then return AnswerPanel(event) end
 
-    -- Quest windows are answered on the event itself, so without this they acted the instant
-    -- they opened while gossip waited a tick - the uneven rhythm. Hold to the step pace,
-    -- then act only if that same panel is still up (the player may have closed or changed it).
-    local panelName = PACED_EVENTS[event]
-    local services = _coreServices
-    if panelName and services and services.PaceWait then
-        local wait = services.PaceWait()
-        if wait > 0 then
-            services.ScheduleOnce("paced_" .. event, wait, function()
-                local panel = _G[panelName]
-                if panel and not panel:IsShown() then return end
-                AnswerPanel(event)
-            end)
-            return
-        end
-    end
-    if panelName then return AnswerPanel(event) end
-
-    DispatchToModule(moduleName, methodName, ...)
+    DispatchToModule(dispatchInfo[1], dispatchInfo[2], ...)
 end)
 
 -- ============================================================
@@ -688,7 +675,7 @@ function JustQuest.Core.SetupEvents()
         -- Disabling tears down every timer, including the persistent recovery nets that
         -- are meant to survive a teardown. Core.Initialize is one-shot, so without this
         -- a disable/enable cycle left the session with no stuck-state recovery and no
-        -- fast-mode un-hide for the rest of the session. ScheduleRepeating replaces on
+        -- backup un-hide for the rest of the session. ScheduleRepeating replaces on
         -- the same key, so re-initializing is idempotent. Quest (log-full listener) and
         -- Container (bag events + periodic scan) tear down their own listeners in OnDisable,
         -- so they need the same re-arm or auto-open stays dead after a toggle.

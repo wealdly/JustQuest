@@ -113,7 +113,7 @@ JustQuest.Constants.COLORS = {
 -- ============================================================
 
 JustQuest.Constants.TIMING = {
-    -- Event-driven dispatch (scaled). GOSSIP_SHOW / GOSSIP_OPTIONS_REFRESHED /
+    -- Event-driven dispatch. GOSSIP_SHOW / GOSSIP_OPTIONS_REFRESHED /
     -- QUEST_GREETING mean the server has ALREADY delivered the menu, so there is no
     -- round-trip left to wait for — this only has to clear the same-frame event storm
     -- and let coalescing settle: a frame or so, since every pick waits it out in full. The post-action pumps below are a different problem and
@@ -121,7 +121,7 @@ JustQuest.Constants.TIMING = {
     -- in Services (DispatchTick), which retries to RE_PUMP_TOTAL_TIME.
     GOSSIP_EVENT_DISPATCH = 0.02,
 
-    -- Step delays (halved in Fast Mode, see Services.GetTiming)
+    -- Step delays
     SERVER_SYNC_DELAY = 0.15,
     QUEST_PUMP_STANDARD = 0.15,
     GOSSIP_REENTER_COOLDOWN = 0.15,
@@ -131,26 +131,30 @@ JustQuest.Constants.TIMING = {
     
     QUEST_ACCEPT_POLL_INTERVAL = 0.05,
     
-    -- Safety thresholds (not scaled). These bound the gap between consecutive
+    -- A dialog that automation should answer stays out of sight this long; past it, it shows.
+    DIALOG_ANSWER_WAIT = 0.2,
+    -- Once answered, how long it stays out of sight waiting for the server. Replies were
+    -- measured at 0.16-0.35s.
+    DIALOG_REPLY_WAIT = 1.0,
+
+    -- Safety thresholds. These bound the gap between consecutive
     -- automation steps (one server round-trip), NOT the whole loop — _lastProcessingTime
     -- updates every step, so a stall only grows the gap when a step's reply never comes.
     -- A normal step is well under a second, so ~1.5s already clears worst-case latency.
-    -- The quest-step timeout keeps the 3.0s it has always run with: QuestEngine reads it
-    -- directly, because GetTiming would halve it in fast mode.
     QUEST_PROCESSING_TIMEOUT = 3.0,
     AUTO_RECOVERY_TIMEOUT = 1.5,
     REINTERACT_QUEST_WINDOW = 0.5,
     -- How long a menu whose option was just taken is left alone while its reply is on the way
-    -- (not scaled). Only the server opening or refreshing a menu ends it sooner.
+    -- Only the server opening or refreshing a menu ends it sooner.
     MENU_REPLY_WAIT = 2.0,
     
-    -- Container housekeeping (not scaled, except the throttle: halved in Fast Mode)
+    -- Container housekeeping
     CONTAINER_THROTTLE = 0.5,
     CONTAINER_CLEANUP_INTERVAL = 60,
     CONTAINER_STALE_TIMEOUT = 120,
     CONTAINER_PERIODIC_SCAN = 30,
     
-    -- Repump backoff (not scaled). TOTAL_TIME bounds how long a re-check keeps
+    -- Repump backoff. TOTAL_TIME bounds how long a re-check keeps
     -- polling for server data that lags behind an accept/turn-in/gossip step
     -- (and how long legacy greeting polling waits) before giving up. A follow-up
     -- quest unlocked by the step just taken can take several seconds to arrive, so
@@ -161,13 +165,6 @@ JustQuest.Constants.TIMING = {
     -- backoff stops here instead: halves the worst-case lag for content that arrives
     -- without an event of its own. Cost: one fingerprint (three list reads) per tick.
     RE_PUMP_OPEN_MAX_DELAY = 0.15,
-    -- Normal-mode step pace: an automated step runs no sooner than this after the previous
-    -- one. Server replies vary (~0.05-0.3s) and quest frames used to be answered the instant
-    -- they opened while gossip waited a tick, so windows flashed by at uneven speeds. Measured
-    -- from the PREVIOUS STEP, not from the window opening, so a reply faster than this is
-    -- absorbed entirely and a slower one isn't delayed further. Fast mode skips it (see
-    -- Services.PaceWait).
-    STEP_PACE = 0.25,
     RE_PUMP_TOTAL_TIME = 3.5,
     -- After a turn-in / accept: keep watching the open dialog this long for the next quest
     -- (an NPC that speaks first, a slow re-show), and ride out a frame gap this long between
@@ -233,7 +230,6 @@ JustQuest.Constants.DEFAULTS = {
         enabled = true,
         skipCinematics = false,
         debugMode = false,
-        fastMode = false,
         automationSummary = false,  -- print a concise chat summary at the end of each automation chain
         
         quest = {
@@ -304,8 +300,8 @@ JustQuest.Constants.DEFAULTS = {
             exitGlowSeen = false,  -- glow the Exit button until first use, then stop
         },
         -- Timing and the gossip chain-depth limit are built in (TIMING, LIMITS.CHAIN_DEPTH).
-        -- Older versions saved advanced.timingMultiplier, advanced.chainDepth and
-        -- containers.throttleDelay; nothing reads them now.
+        -- Older versions saved advanced.timingMultiplier, advanced.chainDepth,
+        -- containers.throttleDelay and fastMode; nothing reads them now.
     },
     -- Account-wide, so a profile copy or reset never changes how the options panel looks.
     global = {
@@ -317,27 +313,24 @@ JustQuest.Constants.DEFAULTS = {
 -- Non-quest/gossip NPC frames — automation halts if any are visible
 JustQuest.Constants.INTERFERING_FRAMES = {
     "MerchantFrame",
-    "TrainerFrame",
     "ClassTrainerFrame",
     "FlightMapFrame",
     "TaxiFrame",
     "BankFrame",
     "GuildBankFrame",
-    "VoidStorageFrame",
     "AuctionHouseFrame",
     "MailFrame",
     "TradeFrame",
     "PetStableFrame",
     "TabardFrame",
     "GuildRegistrarFrame",
-    "TransmogrifyFrame",
+    "TransmogFrame",
     "ItemUpgradeFrame",
     "ObliterumForgeFrame",
     "ScrappingMachineFrame",
-    "CharacterCustomizeFrame",
+    "BarberShopFrame",  -- not its child CharCustomizeFrame, which is never hidden itself
     "PVPMatchScoreboard",
     "CommunitiesFrame",
-    "WarboardQuestChoiceFrame",
     -- Picking a timeline changes which expansion's world you level in. Reached from a gossip
     -- option whose wording none of the travel keywords below match, so the frame itself is
     -- the reliable guard.
@@ -397,7 +390,7 @@ JustQuest.Constants.BYPASS_SAFETY_EVENTS = {
     -- OPEN, which is exactly what these events report is no longer true (or has been
     -- replaced by a vendor/trainer frame). Gating them drops the only cleanup pass:
     -- per-conversation option and chain-depth state carries into the next NPC until
-    -- nothing is auto-selectable, and fast mode never restores alpha, leaving an
+    -- nothing is auto-selectable, and a hidden frame is not restored, leaving an
     -- open-but-invisible frame that only walking out of range clears. Each handler is
     -- cleanup and self-gates before touching an in-flight chain.
     [JustQuest.Constants.EVENTS.GOSSIP_CLOSED] = true,

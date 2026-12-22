@@ -175,19 +175,6 @@ function ShowQuickExitResult(message, color)
     print((color or "|cFF00FF00") .. "JustQuest LFG:|r " .. tostring(message))
 end
 
-local function IsQuickExitDebugEnabled()
-    local config = GetConfigModule()
-    if not config then
-        return false
-    end
-
-    if config.IsDebugMode then
-        return config.IsDebugMode() and true or false
-    end
-
-    return config.Get(nil, "debugMode") and true or false
-end
-
 -- ============================================================
 -- Core Functionality
 -- ============================================================
@@ -254,12 +241,10 @@ local function AbortPreparedQuickExit(reason)
 end
 
 PrintQuickExitDebug = function(stage, message, isFailure)
-    if not IsQuickExitDebugEnabled() then
-        return
+    local services = JustQuest.Core.GetModule("Services")
+    if services then
+        services.Debug("QuickExit", "[" .. stage .. (isFailure and " FAILED] " or "] ") .. tostring(message))
     end
-
-    local color = isFailure and "|cFFFF6666" or "|cFF66CCFF"
-    print(color .. "JustQuest LFG Debug [" .. stage .. "]|r " .. tostring(message))
 end
 
 SuppressQuickExitWindows = function()

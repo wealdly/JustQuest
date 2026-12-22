@@ -70,7 +70,7 @@ local AUTOMATION_TIMERS = {
     "reward_data_retry", "reward_select_fallback",
     "state_recovery_resume",
     "legacy_api_poll",
-    "paced_QUEST_DETAIL", "paced_QUEST_PROGRESS", "paced_QUEST_COMPLETE",
+    "blocked_QUEST_DETAIL", "blocked_QUEST_PROGRESS", "blocked_QUEST_COMPLETE",
 }
 
 -- What the open menu held when a pass looked at it and found nothing to do; nil when no pass
@@ -137,25 +137,7 @@ end
 function Services.GetTiming(timingKey, fallback)
     local baseValue = JustQuest.Constants.TIMING[timingKey]
     if not baseValue then return fallback or 0 end
-
-    local config = JustQuest.Core.GetModule("Config")
-    if config and config.Get(nil, "fastMode") then return baseValue * 0.5 end
     return baseValue
-end
-
--- Step pacing (normal mode). NoteStep marks an automated step the moment it is issued;
--- PaceWait is how long the next one should still hold off to keep an even rhythm.
-function Services.NoteStep()
-    JustQuest._lastStepTime = GetTime()
-end
-
-function Services.PaceWait()
-    local config = JustQuest.Core.GetModule("Config")
-    if config and config.Get(nil, "fastMode") then return 0 end
-    local last = JustQuest._lastStepTime
-    if not last then return 0 end
-    local pace = JustQuest.Constants.TIMING.STEP_PACE or 0
-    return math.max(0, last + pace - GetTime())
 end
 
 -- ============================================================
@@ -164,13 +146,21 @@ end
 
 -- Cached debug flag - avoids GetModule+config lookup on every Debug() call.
 local _debugEnabled = false
+-- Where /jq capture takes the same lines, whether or not they also go to chat.
+local _recorder = nil
 
 function Services.SetDebugMode(enabled)
     _debugEnabled = enabled and true or false
-    JustQuest._debugMode = _debugEnabled
+    JustQuest._debugMode = _debugEnabled or _recorder ~= nil
+end
+
+function Services.SetRecorder(recorder)
+    _recorder = recorder
+    JustQuest._debugMode = _debugEnabled or _recorder ~= nil
 end
 
 function Services.Debug(module, msg)
+    if _recorder then pcall(_recorder, module or "Core", msg) end
     if not _debugEnabled then return end
 
     local out = tostring(msg)
@@ -232,6 +222,7 @@ local HALT_REASONS = {
     ["gear_your_call"]                = "gear reward is your call",
     ["reward_items_not_loaded"]       = "Reward items haven't finished loading",
     ["reward_choices_not_loaded"]     = "Reward choices haven't finished loading - choose manually",
+    ["single_choice_unconfirmed"]     = "Only one reward is showing. If the quest offers more, close the window and talk to the NPC again",
     ["special_reward_choice"]         = "Special or uncertain reward offered - choose manually",
     ["no_comparable_reward_value"]    = "Rewards can't be compared by value - pick one",
 }
@@ -251,7 +242,7 @@ function Services.OutputHalt(reason, extraInfo)
         msg = msg .. " (" .. tostring(extraInfo) .. ")"
     end
     
-    -- Fast mode: restore frame visibility so player can interact manually. This is the part
+    -- Restore frame visibility so player can interact manually. This is the part
     -- that actually matters - the panel comes back and you deal with it. The announcement was
     -- only ever narration on top of a frame you can already see.
     Services.RestoreAutomationFrames()
@@ -381,12 +372,10 @@ function Services.IsAutomationContextAllowed()
     return true
 end
 
--- Fast mode: alpha=0 while automating, restored on halt or dialog close
-
 -- True when the current gossip interaction is an actual quest giver: a quest to
 -- accept, a quest to turn in, or a quest-flagged ("(Quest)") gossip option. An
--- in-progress quest with no turn-in here does NOT count. Fast mode uses this so it
--- only hides the interface for quest mobs - vendor/trainer/flavor gossip stays visible.
+-- in-progress quest with no turn-in here does NOT count. Used so that only quest mobs
+-- have their window hidden - vendor/trainer/flavor gossip stays visible.
 function Services.HasQuestGiverContent()
     if Services.HasActionableQuestContent() then return true end
     local options = Services.SafeCall(C_GossipInfo and C_GossipInfo.GetOptions)
@@ -398,32 +387,52 @@ function Services.HasQuestGiverContent()
     return false
 end
 
-local function FastModeSuppressFrame(frame)
-    local config = JustQuest.Core.GetModule("Config")
-    if not (config and config.Get(nil, "fastMode")) then return end
-    -- These OnShow hooks are installed once and live forever, so they must honour the
-    -- same enable gate as everything else. With the addon disabled, no event handler
-    -- runs - nothing could un-hide what this hid, leaving a shown-but-invisible frame
-    -- clearable only by walking out of range.
-    if not Services.IsAutomationEnabled() then return end
-    if not Services.ShouldAutomate() then return end  -- modifier held, or a manual conversation
-    if Services.HasInterferingFrame() then return end
+-- A dialog JustQuest is about to answer is kept out of sight (alpha 0), so a string of turn-ins
+-- does not flash windows. It shows the moment it turns out to be the player's (every end of a
+-- step that is not a continuing one reveals it), and in any case once its time is up: a window
+-- gets DIALOG_ANSWER_WAIT to be answered, an answered one DIALOG_REPLY_WAIT for the server.
+local REVEAL_KEY = "dialog_reveal"  -- not an AUTOMATION_TIMERS key: a teardown must not stop it
+local hiddenUntil = nil             -- nil while nothing is hidden
 
-    -- Hide for quest mobs (offer / turn-in / quest-flagged gossip) and for pure
-    -- flavor gossip (no options) - flavor is auto-closed once open, so hiding it
-    -- first avoids a flash. QuestFrame is always a quest interaction. While BUSY
-    -- the frame is the next step of an active chain (e.g. a blue-quest gossip
-    -- chain), so hide it regardless of content even if its data hasn't populated
-    -- yet. Only a real vendor / service gossip opened on its own stays visible.
+local function RevealDialogs()
+    hiddenUntil = nil
+    if QuestFrame then QuestFrame:SetAlpha(1) end
+    if GossipFrame then GossipFrame:SetAlpha(1) end
+end
+
+local function KeepHidden(seconds)
+    hiddenUntil = GetTime() + seconds
+    Services.ScheduleOnce(REVEAL_KEY, seconds, RevealDialogs)
+end
+
+-- An automated step was just issued: the window stays out of sight until the server replies.
+function Services.NoteStep()
+    if hiddenUntil then KeepHidden(JustQuest.Constants.TIMING.DIALOG_REPLY_WAIT) end
+end
+
+-- A quest page arrived, perhaps in a window that is already up and hidden: its own time starts.
+function Services.NoteQuestPage()
+    if hiddenUntil then KeepHidden(JustQuest.Constants.TIMING.DIALOG_ANSWER_WAIT) end
+end
+
+local function WillAnswer(frame)
+    if not (Services.IsAutomationEnabled() and Services.ShouldAutomate()) then return false end
+    if UnitIsDeadOrGhost("player") or Services.InSpecialControlState() then return false end
+    if HasActiveStaticPopup() or Services.HasInterferingFrame() then return false end
+    if frame == QuestFrame then return true end
+    -- A menu: only one with quest work, or the next step of a chain, whose lists can still be on
+    -- their way. A vendor's or a page of text opened on its own stays visible.
     local safety = JustQuest.Core.GetModule("SafetyEngine")
-    if frame == GossipFrame and not (safety and safety.IsBusy()) and not Services.HasQuestGiverContent() then
-        local options = Services.SafeCall(C_GossipInfo.GetOptions)
-        if type(options) == "table" and #options > 0 then
-            return  -- service/vendor gossip with options but no quests: leave visible
-        end
-    end
+    return (safety and safety.IsBusy()) or Services.IsFollowUpExpected() or Services.HasQuestGiverContent()
+end
 
-    frame:SetAlpha(0)
+local function HideWhileAnswered(frame)
+    if WillAnswer(frame) then
+        frame:SetAlpha(0)
+        KeepHidden(JustQuest.Constants.TIMING.DIALOG_ANSWER_WAIT)
+    else
+        frame:SetAlpha(1)
+    end
 end
 
 -- ============================================================
@@ -502,7 +511,13 @@ local function IsPromptMenuOpen()
     return false
 end
 
+-- [frame] = true once it went out of sight with the whole interface (Alt-Z, a cinematic): still
+-- shown itself, so its return is not a new window.
+local hiddenWithUI = {}
+
 local function OnDialogFrameShow(frame)
+    local returning = hiddenWithUI[frame]
+    hiddenWithUI[frame] = nil
     if frame == GossipFrame then ClearGossipPrompt() end
     local other = (frame == QuestFrame) and GossipFrame or QuestFrame
     local continuing = (other and other:IsShown()) or (GetTime() - dialogClosedAt) < REINTERACT_GAP
@@ -514,10 +529,12 @@ local function OnDialogFrameShow(frame)
     elseif not continuing then
         manualConversation = false
     end
-    FastModeSuppressFrame(frame)
+    if not returning then HideWhileAnswered(frame) end
 end
 
-local function OnDialogFrameHide()
+local function OnDialogFrameHide(frame)
+    frame:SetAlpha(1)
+    hiddenWithUI[frame] = frame:IsShown() or nil
     if not DialogFrameShown() then dialogClosedAt = GetTime() end
 end
 
@@ -531,17 +548,18 @@ function Services.IsManualConversation()
     return manualConversation and DialogFrameShown()
 end
 
-function Services.SetupFastModeHooks()
+function Services.SetupDialogHooks()
     for _, frame in ipairs({ QuestFrame, GossipFrame }) do
-        if frame and not frame._jqFastHooked then
+        if frame and not frame._jqDialogHooked then
             frame:HookScript("OnShow", OnDialogFrameShow)
             frame:HookScript("OnHide", OnDialogFrameHide)
-            frame._jqFastHooked = true
+            frame._jqDialogHooked = true
         end
     end
     if hooksecurefunc and StaticPopup_Show and not JustQuest._gossipPromptHooked then
         JustQuest._gossipPromptHooked = true
         hooksecurefunc("StaticPopup_Show", function(which, _, _, data)
+            RevealDialogs()  -- something is being asked: show what it is about
             if which == "GOSSIP_CONFIRM" or which == "GOSSIP_ENTER_CODE" then
                 gossipPromptUnanswered, promptMenuClicked = true, false
                 if type(data) == "table" then data = data.optionID end
@@ -570,8 +588,7 @@ function Services.SetupFastModeHooks()
 end
 
 function Services.RestoreAutomationFrames()
-    if QuestFrame then QuestFrame:SetAlpha(1) end
-    if GossipFrame then GossipFrame:SetAlpha(1) end
+    RevealDialogs()
     -- DelveEngine hides this while auto-taking a power. If that ever fails partway, the
     -- frame would be left shown-but-invisible and the player couldn't answer it - so it
     -- rides the same periodic recovery as the rest.
@@ -785,7 +802,7 @@ function Services.IsQuestRelatedGossip(option)
 end
 
 -- Is there quest work here the addon will actually do (a turn-in, an accept, or one of ours
--- still in flight)? Delegates to QuestEngine.GetActionableQuests so routing, fast-mode hiding
+-- still in flight)? Delegates to QuestEngine.GetActionableQuests so routing, window hiding
 -- and the gossip gates all apply the SAME filter as the engine that acts on it. A quest that
 -- filter drops (blocked, trivial, type off, log full, not complete) does not count.
 -- Callers may pass pre-fetched lists to avoid re-querying.
@@ -835,7 +852,7 @@ function Services.CanAutomateBase()
     if Services.InSpecialControlState() then return false end
     if not Services.ShouldAutomate() then
         -- Modifier key held: restore frames so player can interact manually.
-        -- Fast mode may have hidden them before the modifier was pressed.
+        -- They may have been hidden before the modifier was pressed.
         Services.RestoreAutomationFrames()
         return false
     end
@@ -954,10 +971,6 @@ function Services.HasAnyActionableContent(rawActive, rawAvailable, snapshot)
 end
 
 -- Shared routing callback - routes to correct engine based on content type
--- Deliberately NOT in Constants.TIMING: everything there is scaled by GetTiming, which
--- halves in fast mode - exactly the mode this brake exists to protect.
-local FLAVOR_CLOSE_THROTTLE = 1.0
-
 -- Returns handled, examined. "examined" is false when we bailed before looking at the
 -- content at all (busy mid-step, interfering frame, automation gated off) - the poll
 -- below uses it to know its content fingerprint is not a verdict on that content.
@@ -984,22 +997,11 @@ local function DispatchContent(reason, rawActive, rawAvailable, snapshot)
 
     local hasContent, contentType = Services.HasAnyActionableContent(rawActive, rawAvailable, snapshot)
     if not hasContent then
-        -- Fast mode: a gossip window that's still open with no options and no quests
-        -- is pure flavor text. It was hidden on show, so close it instead of leaving
-        -- an invisible window lingering. A held modifier bails above at
-        -- CanAutomateBase, leaving the flavor visible to read.
-        -- Rate-limited: closing a menu the server immediately re-sends is a close/re-open
-        -- cycle that nothing else brakes - the repeat guard only covers option
-        -- SELECTION, so a flavor page with no options at all has no other stopping
-        -- condition. One close per second per interaction is plenty for tidying up, and
-        -- caps the thrash if the server disagrees with us about the menu being over.
-        local config = JustQuest.Core.GetModule("Config")
-
         -- Right after a turn-in / accept, an empty page is the NPC's next dialog arriving
         -- before its next quest does - the follow-up typically lands within a few seconds.
-        -- Closing it as flavor (fast mode) or concluding the NPC here threw away the very
+        -- Concluding the NPC here threw away the very
         -- window that quest was about to appear in. Hold: report "not examined" so the poll
-        -- keeps looking every tick, and keep the hidden frame from being revealed meanwhile.
+        -- keeps looking every tick.
         local followUpExpected, sinceProgress = Services.IsFollowUpExpected()
         if GossipFrame and GossipFrame:IsShown() and followUpExpected then
             Services.Debug("Services", string.format("Empty dialog %.1fs after a turn-in/accept - waiting for the next quest", sinceProgress))
@@ -1014,19 +1016,10 @@ local function DispatchContent(reason, rawActive, rawAvailable, snapshot)
             if gossipEngine and gossipEngine.MarkConversationConcluded then
                 gossipEngine.MarkConversationConcluded()
             end
-            if config and config.Get(nil, "fastMode") then
-                if C_GossipInfo and C_GossipInfo.CloseGossip
-                   and (GetTime() - (Services._lastFlavorClose or 0)) > FLAVOR_CLOSE_THROTTLE then
-                    Services.Debug("Services", "Fast mode: auto-closing flavor gossip (no options)")
-                    Services._lastFlavorClose = GetTime()
-                    Services.SafeCall(C_GossipInfo.CloseGossip)
-                end
-            else
-                -- Page stays open for reading - say why nothing is happening.
-                local footer = JustQuest.Core.GetModule("GossipFooter")
-                if footer then
-                    footer.SetNote("Nothing to automate")
-                end
+            -- Page stays open for reading - say why nothing is happening.
+            local footer = JustQuest.Core.GetModule("GossipFooter")
+            if footer then
+                footer.SetNote("Nothing to automate")
             end
         end
         return false, true
@@ -1188,16 +1181,6 @@ local function RunDispatchTick()
         return
     end
 
-    -- Hold to the step pace before looking: a pass that acts now would answer a window
-    -- the previous step only just opened. Deadline and gap are untouched - this only
-    -- moves the look later, by at most one pace.
-    local wait = Services.PaceWait()
-    if wait > 0 then
-        st.due = GetTime() + wait
-        Services.ScheduleOnce(DISPATCH_KEY, wait, DispatchTick)
-        return
-    end
-
     -- Unchanged content means the server has sent nothing new since the last look,
     -- so the handler cannot reach a different decision than it just did.
     local started = Services.ProfileStart()
@@ -1222,6 +1205,12 @@ local function RunDispatchTick()
         end
         if pass ~= st then return end
         if handled then pass = nil return end
+        -- Nothing for us in this menu: it is the player's. Only a menu was judged here; with none
+        -- open, a quest page that is up has been answered already and waits for the server.
+        if examined and ((GossipFrame and GossipFrame:IsShown())
+                or (QuestFrameGreetingPanel and QuestFrameGreetingPanel:IsVisible())) then
+            RevealDialogs()
+        end
         -- Only an unrelated popup or a service window is in the way: keep the look alive until
         -- it closes, however long the player takes over it.
         if not examined and Services.IsInteractionFrameOpen() and Services.IsBlockedForNow() then
@@ -1461,13 +1450,9 @@ function Services.LeaveInstance()
     
     -- Method 3: Solo LFG content - try LFGTeleport
     if instanceType == "party" or instanceType == "raid" or instanceType == "scenario" then
-        local inLFG = false
-        if C_PartyInfo and C_PartyInfo.IsPartyLFG then
-            local success, result = pcall(C_PartyInfo.IsPartyLFG)
-            inLFG = success and result or false
-        end
-        
-        if inLFG then
+        -- The game's own "teleport out" entry asks the last two; LFGTeleport reports no refusal.
+        if IsPartyLFG and IsPartyLFG() and IsInLFGDungeon and IsInLFGDungeon()
+           and IsAllowedToUserTeleport and IsAllowedToUserTeleport() then
             local lfgSuccess, lfgErr = pcall(LFGTeleport, true)
             if lfgSuccess then
                 Services.Debug("Instance", "Left via LFGTeleport (LFG content)")
@@ -1500,11 +1485,12 @@ function Services.Initialize()
     local config = JustQuest.Core.GetModule("Config")
     local enabled = config and (config.IsDebugMode and config.IsDebugMode() or config.Get(nil, "debugMode")) or false
     Services.SetDebugMode(enabled)
-    Services.SetupFastModeHooks()
+    Services.SetupDialogHooks()
     Services.SetupInteractionListener()
 end
 
 function Services.OnDisable()
+    Services.RestoreAutomationFrames()  -- the timer that would have done it goes next
     Services:CancelAllTimers()
     activeTimers = {}
     Services._coalescingActive = false

@@ -5,6 +5,7 @@ assert(root, "Pass the JustQuest addon root")
 local function Context()
     local c = { items = {}, pets = {} }
     local e = setmetatable({}, { __index = _G })
+    c.env = e
     local modules, ns = {}, { Core = {}, Constants = { IS_FOREVER = false } }
     e._G = e
     e.UnitLevel = function() return 80 end
@@ -78,6 +79,15 @@ do
     Check("a failing collected count is unknown, never 'new'", c.gd.IsCollectibleKnown(pet) ~= false)
     local noSpecies = { isCollectible = true, isPet = true, itemID = 200 }
     Check("a pet with no readable species is unknown, never 'new'", c.gd.IsCollectibleKnown(noSpecies) ~= false)
+    local toy = { isCollectible = true, isToy = true, itemID = 300 }
+    c.env.C_ToyBox = {}
+    c.env.PlayerHasToy = function(id) return c.toys[id] == true end
+    c.toys = {}
+    Check("unowned toy reads as not known", c.gd.IsCollectibleKnown(toy) == false)
+    c.toys[300] = true
+    Check("owned toy reads as known", c.gd.IsCollectibleKnown(toy) == true)
+    c.env.PlayerHasToy = nil
+    Check("a toy that cannot be checked is unknown, never 'new'", c.gd.IsCollectibleKnown(toy) == nil)
     c.pets = setmetatable({}, { __index = function() error("api failure") end })
     Check("a failing species lookup is unknown, never 'new'", c.gd.IsCollectibleKnown(pet) ~= false)
 end

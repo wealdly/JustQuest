@@ -130,25 +130,6 @@ local function CreateLandingOptions()
                             end
                         end,
                     },
-                    fastMode = {
-                        type = "toggle",
-                        name = "Fast Mode",
-                        desc = "Halves automation delays, skips the pause between steps, and hides quest and NPC "
-                            .. "windows while they're handled. NPC chat with nothing to click is closed for you, "
-                            .. "and containers open faster.",
-                        width = "full",
-                        order = 3,
-                        -- (it only speeds up quest, NPC and container automation: with all of
-                        -- them off there is nothing for it to do)
-                        disabled = function()
-                            if addonOff() then return true end
-                            local config = JustQuest.Core.GetModule("Config")
-                            return not (config.Get("quest", "enabled") or config.Get("gossip", "enabled")
-                                or config.Get("containers", "enabled"))
-                        end,
-                        get = CreateAccessor(nil, "fastMode").get,
-                        set = CreateAccessor(nil, "fastMode").set,
-                    },
                     skipCinematics = {
                         type = "toggle",
                         name = "Skip Cinematics",
@@ -1335,7 +1316,7 @@ end
 local BASIC = {}
 for _, path in ipairs({
     "general.coreSettings.enabled", "general.coreSettings.automationToggle",
-    "general.coreSettings.fastMode", "general.coreSettings.skipCinematics",
+    "general.coreSettings.skipCinematics",
     "general.automation.autoReward", "general.automation.aggressive",
     "general.automation.autoOpenContainers", "general.automation.autoAcceptPower",
 }) do
