@@ -64,6 +64,7 @@ local function Context(forever)
     modules.Config = { Get = function(group, key) return c.config[group][key] end }
     modules.Services = {
         ValidateAutomationPreconditions = function() return true end,
+        FreeBagSlots = function() end,
         Debug = function(_, text) c.logs[#c.logs + 1] = text end,
         OutputHalt = function(reason, detail)
             table.insert(c.halted, reason)

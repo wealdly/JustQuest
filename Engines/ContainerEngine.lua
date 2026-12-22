@@ -365,6 +365,13 @@ local function ProcessContainerItem(bagID, slotID, info, currentTime)
         return nil
     end
 
+    -- Opened without room, the loot stays in the box and it would count as left by the player.
+    -- Freeing a slot is a bag update, which scans again.
+    if GetServices().FreeBagSlots() == 0 then return nil end
+    -- The slots being freed are for the hand-in that waits for them.
+    local rewardEngine = JustQuest.Core.GetModule("RewardEngine")
+    if rewardEngine and rewardEngine.IsHoldingForRoom and rewardEngine.IsHoldingForRoom() then return nil end
+
     local success, err = pcall(C_Container.UseContainerItem, bagID, slotID)
     if success then
         -- Not an open yet - see IsOpenConfirmed. Record it as in flight and let ResolvePending

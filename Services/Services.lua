@@ -223,6 +223,8 @@ local HALT_REASONS = {
     ["reward_items_not_loaded"]       = "Reward items haven't finished loading",
     ["reward_choices_not_loaded"]     = "Reward choices haven't finished loading - choose manually",
     ["single_choice_unconfirmed"]     = "Only one reward is showing. If the quest offers more, close the window and talk to the NPC again",
+    ["hand_in_refused"]               = "The game refused this hand-in, so rewards are probably missing. Close the window and talk to the NPC again",
+    ["bags_full"]                     = "Your bags are full - the quest completes once you make room",
     ["special_reward_choice"]         = "Special or uncertain reward offered - choose manually",
     ["no_comparable_reward_value"]    = "Rewards can't be compared by value - pick one",
 }
@@ -825,6 +827,19 @@ function Services.IsAutomationEnabled()
            config.Get(nil, "enabled") and
            config.Get("quest", "enabled") and
            config.Get("gossip", "enabled")
+end
+
+-- Free slots in the bags that take anything (not a quiver or a reagent bag), and in all bags; nil if
+-- not known.
+function Services.FreeBagSlots()
+    if not (C_Container and C_Container.GetContainerNumFreeSlots) then return nil end
+    local free, freeAny = 0, 0
+    for bag = 0, NUM_TOTAL_EQUIPPED_BAG_SLOTS or 4 do
+        local slots, family = C_Container.GetContainerNumFreeSlots(bag)
+        freeAny = freeAny + (slots or 0)
+        if (family or 0) == 0 and bag <= 4 then free = free + (slots or 0) end
+    end
+    return free, freeAny
 end
 
 -- True while the player is in a vehicle, possessing/controlling an NPC, or using

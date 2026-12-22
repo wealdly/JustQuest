@@ -94,6 +94,7 @@ local function Context()
         ScheduleOnce = function(key, _, callback) c.timers[key] = callback end,
         ScheduleRepeating = function() end,
         GetTiming = function(_, fallback) return fallback end,
+        FreeBagSlots = function() return c.free end,
         NoteAutomation = function(kind)
             Equal(kind, "containers")
             c.confirmed = c.confirmed + 1
@@ -148,7 +149,7 @@ do
 end
 
 for _, condition in ipairs({ "complete", "objectiveDone", "notLogged", "delivery", "notOpenable",
-    "blacklist", "locked", "tooltipLocked", "cooldown", "combat", "busy", "paused", "toggleOff", "listOnly" }) do
+    "blacklist", "locked", "tooltipLocked", "cooldown", "combat", "busy", "paused", "toggleOff", "listOnly", "bagsFull", "handInHeld" }) do
     local c = Context()
     local item = c:BagItem(8049)
     if condition == "complete" then c.quests[2459].complete = true
@@ -162,6 +163,9 @@ for _, condition in ipairs({ "complete", "objectiveDone", "notLogged", "delivery
     elseif condition == "cooldown" then item.cooldown = true
     elseif condition == "combat" then c.combat = true
     elseif condition == "busy" then c.state = "BUSY"
+    elseif condition == "bagsFull" then c.free = 0
+    elseif condition == "handInHeld" then
+        c.modules.RewardEngine = { IsHoldingForRoom = function() return true end }
     elseif condition == "paused" then c.allowed = false
     elseif condition == "toggleOff" then c.config.Set("containers", "openQuestLoot", false)
     elseif condition == "listOnly" then c.config.Set("containers", "mode", "list")

@@ -92,6 +92,38 @@ do
     Equal(c.chainResets, 1, "own accept resets the chain")
 end
 
+-- The next-quest hint is watched for after an accept from a conversation, not one picked up walking.
+do
+    local c = Context()
+    local closedFor, watches = 5, {}
+    local services = c.ns.Core.GetModule("Services")
+    services.DialogClosedFor = function() return closedFor end
+    services.NoteProgress = function() end
+    c.ns.Core.GetModule("QuestEngine").WatchForFollowUp = function(afterAccept) table.insert(watches, afterAccept) end
+    c:Fire("QUEST_ACCEPTED", 100)
+    Equal(#watches, 0, "no conversation, no watch")
+    closedFor = 0.2
+    c:Fire("QUEST_ACCEPTED", 100)
+    Equal(#watches, 1, "watched after a conversation")
+    Equal(watches[1], true, "as an accept")
+end
+
+-- RewardEngine hears which quest landed, so it can tell a refused hand-in.
+do
+    local c = Context()
+    local landed, closed
+    c.ns.Core.RegisterModule("RewardEngine", { NoteTurnedIn = function(questID) landed = questID end,
+        NoteWindowClosed = function() closed = true end })
+    c:Fire("QUEST_TURNED_IN", 100)
+    Equal(landed, 100, "turned in")
+    c:Fire("QUEST_FINISHED")
+    Equal(closed, true, "window closed")
+    local takenOver
+    c.ns.Core.GetModule("RewardEngine").NoteTakenOver = function() takenOver = true end
+    c:Fire("MODIFIER_STATE_CHANGED", "LSHIFT", 1)
+    Equal(takenOver, true, "a modifier takes a held hand-in over")
+end
+
 -- GOSSIP_CONFIRM stays with the player: JustQuest neither listens for it nor lets its cancel
 -- skip the automation gate. The game's own confirm popup is what blocks automation meanwhile.
 do

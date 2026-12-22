@@ -154,6 +154,8 @@ end
 local function OnQuestFinished()
     local questEngine = JustQuest.Core.GetModule("QuestEngine")
     if questEngine and questEngine.OnQuestFinished then questEngine.OnQuestFinished() end
+    local rewardEngine = JustQuest.Core.GetModule("RewardEngine")
+    if rewardEngine and rewardEngine.NoteWindowClosed then rewardEngine.NoteWindowClosed() end
     PumpQuestCheck()
 end
 
@@ -200,6 +202,7 @@ local function OnQuestAccepted(questID)
     -- follow-up window, waiting on a quest that was never coming from them.
     if services and services.DialogClosedFor and services.DialogClosedFor() < 1.0 then
         services.NoteProgress()
+        if questEngine and questEngine.WatchForFollowUp then questEngine.WatchForFollowUp(true) end
     end
     if services and services.Debug then
         services.Debug("Core", string.format("OnQuestAccepted: updated _lastProcessingTime=%.3f", JustQuest._lastProcessingTime))
@@ -240,6 +243,7 @@ local function OnQuestTurnedIn(questID)
 
     -- Reset reward flag in case a prior crash left it stuck
     local rewardEngine = JustQuest.Core.GetModule("RewardEngine")
+    if rewardEngine and rewardEngine.NoteTurnedIn then rewardEngine.NoteTurnedIn(questID) end
     if endsStep and rewardEngine and rewardEngine.ResetProcessingFlag then
         rewardEngine.ResetProcessingFlag()
     end
@@ -387,6 +391,9 @@ local function OnModifierStateChanged(_, down)
             services.CancelAutomationTimers()
         end
         
+        local rewardEngine = JustQuest.Core.GetModule("RewardEngine")
+        if rewardEngine and rewardEngine.NoteTakenOver then rewardEngine.NoteTakenOver() end
+
         -- The currency prompt is already the player's own decision, not automation; ending its
         -- wait here (a Shift to link an item, say) made the popup's Turn In silently do nothing.
         if safety and safety.IsBusy and safety.IsBusy() and not safety.IsWaitingOnPlayer() then

@@ -24,6 +24,13 @@
 - WoW Forever sometimes opens the reward page with rewards missing. If only one reward is showing,
   JustQuest now leaves the page to you instead of taking it, and it carries on by itself when the
   page comes back with all of them.
+- On WoW Forever, handing in a quest whose rewards were missing from the page got "You don't meet the
+  requirements for that quest" each time you talked to the NPC. JustQuest now waits a moment for the
+  rewards first, and doesn't repeat a hand-in the game has refused.
+- With full bags, JustQuest no longer hands in quests the game can only refuse. The page stays open,
+  a line on screen says why, and the quest completes by itself once you make room.
+- Reward boxes and quest containers wait for a free bag slot instead of opening with the loot stuck
+  inside.
 - Gear rewards offered right after you log in are no longer left to you just because the gear you
   are wearing was still loading.
 - Quests that become ready, or appear, while an NPC's list is already open are now picked up.
@@ -39,6 +46,8 @@
   recognized.
 - Quick Exit can teleport you out of a dungeon-finder dungeon when you are in it alone.
 - One quest the game does not answer for no longer blocks the NPC's other quests.
+- The hint that a follow-up quest is ready after the quest giver's window has closed now also shows
+  after you accept a quest, not only after a turn-in. Quests already on offer around you don't count.
 - Freeing a quest log slot while an NPC's menu is open picks up the quest that was waiting.
 - Menus are answered slightly sooner, and quests that finish together are handed in faster.
 - An item that starts a quest is used about a second after you finish talking to an NPC, instead of

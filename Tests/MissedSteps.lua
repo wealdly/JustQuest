@@ -1457,6 +1457,72 @@ do  -- a conversation automation handled is one row, and nothing goes to chat
     Check("...and no detail", #w:Rows("LOG") + #w:Rows("MENU"), 0)
     Check("...and no chat lines", #w.printed, chat)
 end
+do  -- full bags reach the reward engine
+    local w = World()
+    local full, changed = 0, 0
+    w.e.ERR_INV_FULL = "Your bags are full."
+    local engine = w.ns.Core.GetModule("RewardEngine")
+    engine.NoteInventoryFull = function() full = full + 1 end
+    engine.OnBagsChanged = function() changed = changed + 1 end
+    w:Fire("UI_ERROR_MESSAGE", 3, "Out of range.")
+    Check("another error is not full bags", full, 0)
+    w:Fire("UI_ERROR_MESSAGE", 3, "Inventory is full.")
+    w:Fire("UI_ERROR_MESSAGE", 3, "Your bags are full.")
+    Check("full bags are noted, in either wording", full, 2)
+    w:Fire("BAG_UPDATE_DELAYED")
+    Check("a bag change is passed on", changed, 1)
+    local again = 0
+    w.e.QuestFrameRewardPanel:Show()
+    w.quest.OnQuestComplete = function() again = again + 1 end
+    engine.IsLeftToPlayer = function() return true end
+    w.quest.OnQuestItemUpdate()
+    Check("a page the player took over is not answered again", again, 0)
+    engine.IsLeftToPlayer = function() return false end
+    w.quest.OnQuestItemUpdate()
+    Check("...any other is", again, 1)
+    local free = { [0] = { 0, 0 }, { 2, 0 }, { 6, 1 }, { 0, 0 }, { 1 } }
+    Check("room is unknown without the bag API", w.services.FreeBagSlots(), nil)
+    w.e.C_Container = { GetContainerNumFreeSlots = function(bag) return unpack(free[bag]) end }
+    Check("a quiver is no room", w.services.FreeBagSlots(), 3)
+end
+do  -- a hand-in the game refuses is flagged, with what the page listed and what the game said
+    local w = Recorded()
+    w.e.GetQuestReward = function() end  -- there before the recorder hooks it
+    w.capture.SetEnabled(true)
+    w.e.GetNumQuestChoices = function() return 0 end
+    w.e.GetNumQuestLogChoices = function() return 0 end
+    w.e.HaveQuestRewardData = function() return false end
+    w:Panel("QUEST_COMPLETE", 1)
+    w.e.GetQuestReward(0)
+    w:Fire("QUEST_COMPLETE")  -- the recorder can hear the page after the step it led to
+    w:Fire("CHAT_MSG_SYSTEM", "You don't meet the requirements for that quest.")
+    w:ClosePanel()
+    w:Wait(1)
+    w:Fire("CHAT_MSG_SYSTEM", "Bob has come online.")
+    w:Wait(20)
+    local row = w:Rows("TALK")[1] or ""
+    Check("a refused hand-in is flagged", row:find("refused", 1, true) ~= nil and row:find("[ok]", 1, true) == nil, true)
+    Check("...with what the page listed", row:find("(choices 0, log 0, data missing)", 1, true) ~= nil, true)
+    Check("...and the game's words", row:find('refused: "You don\'t meet the requirements', 1, true) ~= nil, true)
+    w:Panel("QUEST_COMPLETE", 2)
+    w.e.GetQuestReward(0)
+    w.e.GetQuestReward(0)  -- a double click
+    w:Fire("QUEST_COMPLETE")
+    w:Fire("CHAT_MSG_SYSTEM", "Test quest completed.")
+    w:TurnedIn(2)
+    w:ClosePanel()
+    w:Wait(20)
+    row = w:Rows("TALK")[2] or ""
+    Check("one that lands is not", row:find("refused", 1, true), nil)
+    Check("...and the chat line is left out", row:find("completed.", 1, true), nil)
+    w:Panel("QUEST_COMPLETE", 3)
+    w.e.GetQuestReward(0)
+    w:TurnedIn(77)
+    w:ClosePanel()
+    w:Wait(20)
+    row = w:Rows("TALK")[3] or ""
+    Check("another quest landing doesn't hide a refusal", row:find("refused", 1, true) ~= nil, true)
+end
 do  -- the player's own click is explained, once
     local w = Recorded()
     w.capture.SetEnabled(true)

@@ -64,6 +64,7 @@ local function Context(slots)
     c.modules.Services = {
         Debug = function() end,
         ValidateAutomationPreconditions = function() return true end,
+        FreeBagSlots = function() end,
         ScheduleOnce = function(key, _, callback) c.timers[key] = callback end,
         ScheduleRepeating = function() end,
         GetTiming = function(_, fallback) return fallback end,

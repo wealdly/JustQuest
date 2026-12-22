@@ -869,12 +869,127 @@ Test("follow-up proximity scan matches the quest-line refresh cadence", function
     }
 
     c.quest.WatchForFollowUp()
+    lineScans = 0
     c:Advance(0.5)
     Equal(lineScans, 1)
     c:Advance(1)
     Equal(lineScans, 1, "must not rescan quest lines on the old 0.5s cadence")
     c:Advance(0.5)
     Equal(lineScans, 2)
+end)
+
+-- After an accept only quests that were not on offer before it are hinted at.
+local function FollowUpContext()
+    local c = Context()
+    c.cues, c.offers = {}, {}
+    c.services.DialogClosedFor = function() return 2 end
+    c.services.IsDialogContinuing = function() return false end
+    c.env.UIErrorsFrame = { AddMessage = function(_, msg) table.insert(c.cues, msg) end }
+    c.env.C_Map = {
+        GetBestMapForUnit = function() return 1 end,
+        GetPlayerMapPosition = function() return { GetXY = function() return 0.5, 0.5 end } end,
+        GetMapWorldSize = function() return 1000, 1000 end,
+    }
+    c.env.C_QuestLine = {
+        RequestQuestLinesForMap = function() end,
+        GetAvailableQuestLines = function() return c.offers end,
+    }
+    function c:Offer(id) table.insert(self.offers, { questID = id, questName = "Quest " .. id, x = 0.5, y = 0.5 }) end
+    return c
+end
+Test("a quest unlocked by an accept is hinted at, one already on offer nearby is not", function()
+    local c = FollowUpContext()
+    c:Offer(801)
+    c.quest.WatchForFollowUp(true)
+    c:Advance(3)
+    Equal(#c.cues, 0, "on offer before the accept")
+    c:Offer(802)
+    c:Advance(1.5)
+    Equal(#c.cues, 1)
+    assert(c.cues[1]:find("Quest 802", 1, true), c.cues[1])
+    c:Advance(9)
+    Equal(#c.cues, 1, "said once")
+end)
+Test("an offer list still loading at the accept is not taken for new quests", function()
+    local c = FollowUpContext()
+    c.quest.WatchForFollowUp(true)
+    c:Advance(1)
+    c:Offer(801)
+    c:Advance(1.5)
+    Equal(#c.cues, 0, "the list arrived")
+    c:Offer(802)
+    c:Advance(1.5)
+    Equal(#c.cues, 1)
+end)
+Test("an accept keeps a turn-in's watch going and does not hide what the turn-in unlocked", function()
+    local c = FollowUpContext()
+    c:Offer(801)  -- another quest giver's, there all along
+    c.quest.WatchForFollowUp()
+    c.services.DialogClosedFor = function() return 0 end  -- the follow-up is being taken
+    c:Advance(3)
+    c:Offer(803)
+    c.quest.WatchForFollowUp(true)
+    c:Advance(3)
+    c.services.DialogClosedFor = function() return 2 end
+    c:Advance(1.5)
+    Equal(#c.cues, 1, "past the turn-in's own 5 seconds")
+    assert(c.cues[1]:find("Quest 803", 1, true), c.cues[1])
+end)
+Test("a turn-in counts every quest beside you, also during an accept's watch", function()
+    local c = FollowUpContext()
+    c:Offer(801)
+    c.quest.WatchForFollowUp(true)
+    c:Advance(1)
+    c.quest.WatchForFollowUp()
+    c:Advance(1.5)
+    Equal(#c.cues, 1)
+end)
+Test("the last look comes at 5 seconds, late timers included, and none after", function()
+    for _, after in ipairs({ false, true }) do
+        local c = FollowUpContext()
+        c:Offer(900)
+        c.blocked[900] = true
+        c.quest.WatchForFollowUp(after)
+        for _ = 1, 40 do c:Advance(0.11) end  -- 4.4s, every timer a little late
+        c:Offer(804)
+        for _ = 1, 12 do c:Advance(0.11) end
+        Equal(#c.cues, 1, "unlocked at 4.4s")
+        c = FollowUpContext()
+        c:Offer(900)
+        c.blocked[900] = true
+        c.quest.WatchForFollowUp(after)
+        c:Advance(6)
+        c:Offer(804)
+        c:Advance(4)
+        Equal(#c.cues, 0, "unlocked at 6s")
+    end
+end)
+Test("an accept on another map starts over with that map's offers", function()
+    local c = FollowUpContext()
+    local map = 1
+    c.env.C_Map.GetBestMapForUnit = function() return map end
+    c:Offer(801)
+    c.quest.WatchForFollowUp(true)
+    map, c.offers = 2, {}
+    c:Offer(805)
+    c.quest.WatchForFollowUp(true)
+    c:Advance(4)
+    Equal(#c.cues, 0, "on offer there before the accept")
+end)
+Test("the offers are asked for when a quest window opens, not on every page", function()
+    local c = FollowUpContext()
+    local asked = 0
+    c.env.C_QuestLine.RequestQuestLinesForMap = function() asked = asked + 1 end
+    c.quest.NoteWindowOpened()
+    c.quest.NoteWindowOpened()
+    Equal(asked, 1)
+    c:Advance(3)
+    c.quest.NoteWindowOpened()
+    Equal(asked, 2)
+    c.config.quest.followUpCue = false
+    c:Advance(3)
+    c.quest.NoteWindowOpened()
+    Equal(asked, 2, "hint off")
 end)
 
 Test("a quest the NPC offers but settings skip is named in the gossip footer", function()

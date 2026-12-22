@@ -125,6 +125,198 @@ local function LoneChoiceUnsafe(numChoices)
     return numChoices == 1 and JustQuest.Constants.IS_FOREVER
 end
 
+-- [questID] = "sent" or "refused": hand-ins with no choice listed, until QUEST_TURNED_IN names the
+-- quest. The window closing without it means refused, for want of a choice the page did not show:
+-- sending the same again only gets "You don't meet the requirements for that quest" again.
+local emptyHandIns = {}
+
+-- Full bags get a hand-in refused as well ("Inventory is full.") and the window closed.
+local refusedForRoom = {}  -- [questID] = the room there was (RoomNow)
+local lastHandIn = nil     -- { quest, at, room } of the last one sent
+local HAND_IN_ANSWER = 3   -- seconds in which "Inventory is full." is about the hand-in
+-- The hand-in kept back on the open page until there is room.
+local heldForRoom, heldChoice = nil, nil
+local leftToPlayer = nil   -- the quest whose held page the player took over, until it closes
+
+local function CurrentQuest()
+    return GetQuestID and GetQuestID() or 0
+end
+
+-- Calls fn(kind, index) for what the hand-in gives: the chosen reward and the fixed ones.
+local function ForEachReward(choiceIndex, fn)
+    if choiceIndex and choiceIndex > 0 then fn("choice", choiceIndex) end
+    for i = 1, GetNumQuestRewards and GetNumQuestRewards() or 0 do fn("reward", i) end
+end
+
+local function RewardItem(kind, index)
+    if (GetQuestItemInfoLootType and GetQuestItemInfoLootType(kind, index) or 0) ~= 0 then return nil end
+    local link = GetQuestItemLink and GetQuestItemLink(kind, index)
+    return link, link and tonumber(link:match("item:(%d+)"))
+end
+
+local function Owned(itemID)
+    return itemID and C_Item and C_Item.GetItemCount and C_Item.GetItemCount(itemID) or nil
+end
+
+-- Whether a reward certainly takes a slot of its own: it can't join a stack or a special bag.
+local function NeedsSlot(kind, index)
+    local link, itemID = RewardItem(kind, index)
+    local maxStack, equipSlot = nil, nil
+    if link then maxStack, equipSlot = select(8, GetItemInfo(link)) end
+    if not maxStack then return false end
+    if equipSlot ~= "INVTYPE_BAG" and equipSlot ~= "INVTYPE_QUIVER" then  -- theirs is what they hold
+        if select(17, GetItemInfo(link)) then return false end  -- a reagent bag may take it
+        if itemID and C_Item and C_Item.GetItemFamily and (C_Item.GetItemFamily(itemID) or 0) ~= 0 then
+            return false
+        end
+    end
+    return maxStack == 1 or Owned(itemID) == 0
+end
+
+-- What decides whether a refused hand-in is worth another try: slots free in any bag, and how much
+-- of the rewards the player has (a change can mean room in a stack).
+local function RoomNow(choiceIndex)
+    local free, freeAny = GetServices().FreeBagSlots()
+    if not free then return nil end
+    local room = { free = freeAny, owned = 0 }
+    ForEachReward(choiceIndex, function(kind, index)
+        local _, itemID = RewardItem(kind, index)
+        room.owned = room.owned + (Owned(itemID) or 0)
+    end)
+    return room
+end
+
+local function TakesItems(questID)
+    if JustQuest._questTakesItems == questID or (GetNumQuestItems and GetNumQuestItems() > 0) then return true end
+    local services = GetServices()
+    local objectives = C_QuestLog and C_QuestLog.GetQuestObjectives
+        and services.SafeCall(C_QuestLog.GetQuestObjectives, questID)
+    for _, objective in ipairs(type(objectives) == "table" and objectives or {}) do
+        if objective.type == "item" then return true end
+    end
+    return false
+end
+
+-- False only when the hand-in is sure to be refused: a page held back for nothing is worse than
+-- one refusal, which is remembered.
+local function BagsHaveRoom(choiceIndex)
+    local free = GetServices().FreeBagSlots()
+    if not free then return true end
+    local questID = CurrentQuest()
+    local refused = refusedForRoom[questID]
+    if refused then
+        local now = RoomNow(choiceIndex)
+        return now.free > refused.free or now.owned ~= refused.owned
+    end
+    -- The items the quest takes may leave their slots first (not known).
+    if TakesItems(questID) then return true end
+    local needed = 0
+    ForEachReward(choiceIndex, function(kind, index)
+        if NeedsSlot(kind, index) then needed = needed + 1 end
+    end)
+    return needed <= free
+end
+
+-- "Inventory is full." came up: from our hand-in if one was just sent.
+function RewardEngine.NoteInventoryFull()
+    if not lastHandIn or GetTime() - lastHandIn.at > HAND_IN_ANSWER then return end
+    refusedForRoom[lastHandIn.quest] = lastHandIn.room
+    emptyHandIns[lastHandIn.quest] = nil  -- refused, but not for want of a choice
+    lastHandIn = nil
+end
+
+function RewardEngine.IsHoldingForRoom()
+    return heldForRoom ~= nil
+end
+
+-- A modifier pressed or a reward clicked on a held page: the hand-in is the player's now, as with
+-- any pending step. Kept apart from itemChoice, which Blizzard resets when the page redraws.
+function RewardEngine.NoteTakenOver()
+    if heldForRoom then leftToPlayer, heldForRoom = heldForRoom, nil end
+end
+
+function RewardEngine.IsLeftToPlayer()
+    return leftToPlayer ~= nil and leftToPlayer == CurrentQuest()
+end
+
+if hooksecurefunc and QuestInfoItem_OnClick then
+    hooksecurefunc("QuestInfoItem_OnClick", function(button)
+        if button and button.type == "choice" then RewardEngine.NoteTakenOver() end
+    end)
+end
+
+-- Room at last: carry on with the page that is still open.
+function RewardEngine.OnBagsChanged()
+    if not heldForRoom then return end
+    if heldForRoom ~= CurrentQuest() or not (QuestFrameRewardPanel and QuestFrameRewardPanel:IsShown()) then
+        heldForRoom = nil
+        return
+    end
+    local services = GetServices()
+    local safetyEngine, questEngine = GetSafetyEngine(), JustQuest.Core.GetModule("QuestEngine")
+    if not (safetyEngine and questEngine and BagsHaveRoom(heldChoice)) then return end
+    if services.IsBlockedForNow() or not safetyEngine.IsState("IDLE") then
+        -- An unrelated popup: no other bag change may come once it is gone.
+        services.ScheduleOnce("reward_bags_retry", REWARD_RETRY_DELAY, RewardEngine.OnBagsChanged)
+        return
+    end
+    questEngine._lastQuestCompleteID = nil  -- the same page, but not a duplicate
+    questEngine.OnQuestComplete()
+end
+
+-- Hooked, so that a hand-in the player clicks while we wait for data counts as well.
+if hooksecurefunc and GetQuestReward then
+    hooksecurefunc("GetQuestReward", function(choiceIndex)
+        local services = GetServices()
+        if not (services and services.IsAutomationEnabled()) then return end  -- how it ends isn't heard
+        local questID = CurrentQuest()
+        if questID == 0 then return end
+        lastHandIn = { quest = questID, at = GetTime(), room = RoomNow(choiceIndex) }
+        heldForRoom = nil
+        local numChoices = GetNumQuestChoices and GetNumQuestChoices() or 0
+        if JustQuest.Constants.IS_FOREVER and numChoices == 0 and BagsHaveRoom() then
+            emptyHandIns[questID] = "sent"
+        end
+    end)
+end
+
+function RewardEngine.OnDisable()
+    emptyHandIns, refusedForRoom = {}, {}
+    lastHandIn, heldForRoom, leftToPlayer = nil, nil, nil
+end
+
+function RewardEngine.NoteWindowClosed()
+    heldForRoom, leftToPlayer = nil, nil
+    for questID in pairs(emptyHandIns) do emptyHandIns[questID] = "refused" end
+end
+
+function RewardEngine.NoteTurnedIn(questID)
+    if not questID then return end
+    emptyHandIns[questID], refusedForRoom[questID] = nil, nil
+    if lastHandIn and lastHandIn.quest == questID then lastHandIn = nil end
+end
+
+-- No choices, on the panel and in the log, may only mean the quest's reward data isn't loaded.
+-- Whether HaveQuestRewardData ever turns true for ordinary quests on Forever is unverified: if a
+-- wait ran out and it never did, it is not waited for again this session.
+local rewardDataSeen, rewardDataGaveUp = false, false
+local rewardDataAsked = nil
+
+local function RewardDataPending(numChoices)
+    if numChoices > 0 or not JustQuest.Constants.IS_FOREVER or not HaveQuestRewardData then return false end
+    local questID = GetQuestID and GetQuestID() or 0
+    if questID == 0 then return false end
+    local ok, loaded = pcall(HaveQuestRewardData, questID)
+    if not ok then return false end
+    if loaded then rewardDataSeen = true return false end
+    if rewardDataGaveUp and not rewardDataSeen then return false end
+    if rewardDataAsked ~= questID and C_TaskQuest and C_TaskQuest.RequestPreloadRewardData then
+        rewardDataAsked = questID
+        pcall(C_TaskQuest.RequestPreloadRewardData, questID)
+    end
+    return true
+end
+
 -- ============================================================
 -- Core Reward Selection
 -- ============================================================
@@ -163,7 +355,14 @@ function RewardEngine.ProcessQuestReward(fresh)
         services.Debug("Rewards", string.format("%d choice(s), quest log %d", numChoices, LogChoiceCount()))
     end
 
-    if numChoices <= 1 and not countPending then
+    local dataPending = not countPending and RewardDataPending(numChoices)
+    if dataPending and rewardWaitStart and GetTime() - rewardWaitStart >= REWARD_WAIT_MAX then
+        dataPending, rewardDataGaveUp = false, true
+    end
+
+    if numChoices <= 1 and not countPending and not dataPending then
+        rewardWaitStart = nil
+        if services.CancelScheduled then services.CancelScheduled("reward_data_retry") end
         RewardEngine.SelectReward(numChoices == 1 and 1 or nil)
         return
     end
@@ -179,7 +378,7 @@ function RewardEngine.ProcessQuestReward(fresh)
     if wornPending and rewardWaitStart and GetTime() - rewardWaitStart >= REWARD_WAIT_MAX then
         wornPending = false
     end
-    if countPending or not allCached or wornPending then
+    if countPending or dataPending or not allCached or wornPending then
         RequestRewardItemData(numChoices)
         rewardWaitStart = rewardWaitStart or GetTime()
         local waited = GetTime() - rewardWaitStart
@@ -188,10 +387,11 @@ function RewardEngine.ProcessQuestReward(fresh)
             if services.Debug then
                 services.Debug("Rewards", string.format(
                     "Item data not ready (%d/%d cached%s, %.2fs waited) - re-checking on arrival or in %.2fs",
-                    loadedCount, numChoices, wornPending and ", worn gear still loading" or "", waited,
+                    loadedCount, numChoices, wornPending and ", worn gear still loading"
+                        or dataPending and ", quest reward data still loading" or "", waited,
                     REWARD_RETRY_DELAY))
             end
-            if config and not config.Get("quest", "autoReward") then
+            if not dataPending and config and not config.Get("quest", "autoReward") then
                 services.RestoreAutomationFrames()  -- the choice will be the player's either way
             end
             processingReward = false  -- Allow re-entry on retry/QUEST_ITEM_UPDATE
@@ -322,16 +522,31 @@ function RewardEngine.SelectReward(choiceIndex)
         return
     end
 
-    services.Debug("Rewards", "Selecting reward: " .. tostring(choiceIndex or "default"))
-    
-    services.SafeCall(GetQuestReward, choiceIndex)
-    if services.NoteStep then services.NoteStep() end
-    JustQuest._stats.getRewardCalls = (JustQuest._stats.getRewardCalls or 0) + 1
-    JustQuest._lastProcessingTime = GetTime()
+    local handIn = numChoices == 0 and emptyHandIns[GetQuestID and GetQuestID() or 0]
+    if handIn == "refused" then
+        RewardEngine.HaltForManualSelection("hand_in_refused")
+        return
+    end
 
-    if services.Debug then
+    if handIn ~= "sent" and not BagsHaveRoom(choiceIndex) then
+        if UIErrorsFrame and heldForRoom ~= CurrentQuest() then
+            UIErrorsFrame:AddMessage("Not handed in yet: your bags are full. It completes once you make room.", 1, 0.82, 0)
+        end
+        heldForRoom, heldChoice = CurrentQuest(), choiceIndex
+        RewardEngine.HaltForManualSelection("bags_full")
+        return
+    end
+
+    if handIn == "sent" then
+        services.Debug("Rewards", "Hand-in already on its way")
+    else
+        services.Debug("Rewards", "Selecting reward: " .. tostring(choiceIndex or "default"))
+        services.SafeCall(GetQuestReward, choiceIndex)
+        if services.NoteStep then services.NoteStep() end
+        JustQuest._stats.getRewardCalls = (JustQuest._stats.getRewardCalls or 0) + 1
         services.Debug("Rewards", "Issued GetQuestReward(" .. tostring(choiceIndex or "nil") .. ")")
     end
+    JustQuest._lastProcessingTime = GetTime()
     
     processingReward = false
     
@@ -435,6 +650,7 @@ function RewardEngine.HaltForManualSelection(reason, detail)
     -- through here without otherwise clearing it, which would block the next
     -- quest's reward auto-selection until a later QUEST_TURNED_IN reset it.
     processingReward = false
+    if reason ~= "bags_full" then heldForRoom = nil end
 
     local services = GetServices()
     local safetyEngine = GetSafetyEngine()

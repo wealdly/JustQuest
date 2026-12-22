@@ -812,6 +812,7 @@ end
 function QuestEngine.NoteWindowOpened()
     local questID = GetQuestID and GetQuestID()
     if questID then recentAcceptAttempts[questID] = nil end
+    QuestEngine.RefreshOffers()
 end
 
 function QuestEngine.OnQuestDetail()
@@ -970,6 +971,7 @@ function QuestEngine.OnQuestProgress()
         -- consumed silently after the player only approved the currency.
         local numItems = GetNumQuestItems and GetNumQuestItems() or 0
         if numItems > 0 then
+            JustQuest._questTakesItems = questID  -- its reward page may not list them any more
             local IC = JustQuest.Constants.ITEM_CLASS
             for i = 1, numItems do
                 local hidden = IsQuestItemHidden and IsQuestItemHidden(i) or 0
@@ -1273,6 +1275,7 @@ function QuestEngine.OnQuestItemUpdate()
     -- item data, so a re-run there could only fire a second AcceptQuest.
     if QuestFrameRewardPanel and QuestFrameRewardPanel:IsShown() then
         local rewardEngine = JustQuest.Core.GetModule("RewardEngine")
+        if rewardEngine and rewardEngine.IsLeftToPlayer and rewardEngine.IsLeftToPlayer() then return end
         if rewardEngine and rewardEngine.IsWaitingForItemData and rewardEngine.IsWaitingForItemData() then
             -- The data the reward pick is waiting on just arrived: look now instead of waiting
             -- out the poll. (OnQuestComplete's duplicate guard would swallow this.)
@@ -1416,15 +1419,50 @@ end
 -- moment after the turn-in arrives on an NPC nobody is talking to any more. Addons can't
 -- reopen it (InteractUnit / ReopenInteraction need a real key press), so the next best thing:
 -- say it's there. One press of the Interact key and automation takes over again.
-local FOLLOWUP_WATCH  = 8     -- seconds after the turn-in
+local FOLLOWUP_WATCH  = 5     -- seconds after the turn-in or accept
 local FOLLOWUP_RADIUS = 20    -- yards between you and the quest's start point
 local FOLLOWUP_CHECK_INTERVAL = 1.5
-local followUp = nil          -- { deadline, mapID, nextRequest }
+-- { deadline, mapID, nextRequest, before, known }. before: the quests on offer when it started,
+-- or false while the client hasn't loaded the map's list yet. known: those not to hint at; set
+-- once an accept is involved, a turn-in alone hints at any.
+local followUp = nil
+local offersRequestedAt = 0
+local OFFERS_REFRESH = 2  -- seconds between requests as quest windows open
+
+-- The map the hint can look at, or nil when it is off or there is none.
+local function FollowUpMap()
+    local services, config = GetServices(), GetConfig()
+    if not (services and config and services.IsAutomationEnabled()) then return end
+    if config.Get("quest", "followUpCue") == false then return end
+    if not (C_QuestLine and C_QuestLine.GetAvailableQuestLines and C_Map and C_Map.GetBestMapForUnit) then return end
+    local ok, mapID = pcall(C_Map.GetBestMapForUnit, "player")
+    return ok and mapID or nil
+end
+
+-- The client's list can be old or not loaded. Asked for as a quest window opens, so that at the
+-- accept it tells what was on offer before from what the accept unlocked.
+function QuestEngine.RefreshOffers()
+    if GetTime() - offersRequestedAt < OFFERS_REFRESH then return end
+    local mapID = FollowUpMap()
+    if not mapID then return end
+    offersRequestedAt = GetTime()
+    pcall(C_QuestLine.RequestQuestLinesForMap, mapID)
+end
+
+local function OfferedNow(mapID)
+    local ok, lines = pcall(C_QuestLine.GetAvailableQuestLines, mapID)
+    if not (ok and type(lines) == "table" and lines[1]) then return false end
+    local ids = {}
+    for _, line in ipairs(lines) do
+        if line.questID then ids[line.questID] = true end
+    end
+    return ids
+end
 
 -- Available quest-line offers whose start point is within reach of where you stand. Map
 -- positions are 0..1 across the map, so scale by the map's size in yards. Positions are
 -- restricted in instances; pcall'd by the caller, and an instance simply yields nothing.
-local function NearbyOffers(mapID)
+local function NearbyOffers(mapID, known)
     local offers = {}
     local pos = C_Map.GetPlayerMapPosition(mapID, "player")
     if not pos then return offers end
@@ -1432,7 +1470,7 @@ local function NearbyOffers(mapID)
     local width, height = C_Map.GetMapWorldSize(mapID)
     if not (width and width > 0 and height and height > 0) then return offers end
     for _, line in ipairs(C_QuestLine.GetAvailableQuestLines(mapID) or {}) do
-        if line.questID and line.x and line.y then
+        if line.questID and line.x and line.y and not (known and known[line.questID]) then
             local dx, dy = (line.x - px) * width, (line.y - py) * height
             if dx * dx + dy * dy <= FOLLOWUP_RADIUS * FOLLOWUP_RADIUS then
                 offers[#offers + 1] = { questID = line.questID, title = line.questName }
@@ -1456,7 +1494,6 @@ local function FollowUpTick()
     local st = followUp
     local services = GetServices()
     if not (st and services) then return end
-    if GetTime() > st.deadline then followUp = nil return end
 
     -- The map's offers update as the server catches up; keep asking while we watch.
     if GetTime() >= st.nextRequest then
@@ -1464,10 +1501,13 @@ local function FollowUpTick()
         st.nextRequest = GetTime() + 1.5
     end
 
+    -- The first list to arrive holds what was on offer all along, so nothing in it counts as new.
+    if st.known == false then st.known = OfferedNow(st.mapID) end
+
     -- Not between windows: a re-show there is the client reopening on its own, and automation
     -- is already on it.
     if not DialogInUse(services) then
-        local ok, offers = pcall(NearbyOffers, st.mapID)
+        local ok, offers = pcall(NearbyOffers, st.mapID, st.known)
         if ok and #offers > 0 then
             -- Only a quest automation would actually take — same filter as everywhere else.
             local _, actionable = QuestEngine.GetActionableQuests({}, offers)
@@ -1478,18 +1518,25 @@ local function FollowUpTick()
             end
         end
     end
+    -- Checked after looking: timers fire a little late, and the last look would be lost.
+    if GetTime() >= st.deadline then followUp = nil return end
     services.ScheduleOnce("quest_followup_watch", FOLLOWUP_CHECK_INTERVAL, FollowUpTick)
 end
 
-function QuestEngine.WatchForFollowUp()
-    local services, config = GetServices(), GetConfig()
-    if not (services and config and services.IsAutomationEnabled()) then return end
-    if config.Get("quest", "followUpCue") == false then return end
-    if not (C_QuestLine and C_QuestLine.GetAvailableQuestLines and C_Map and C_Map.GetBestMapForUnit) then return end
-    local ok, mapID = pcall(C_Map.GetBestMapForUnit, "player")
-    if not (ok and mapID) then return end
-    followUp = { deadline = GetTime() + FOLLOWUP_WATCH, mapID = mapID, nextRequest = 0 }
-    services.ScheduleOnce("quest_followup_watch", 0.5, FollowUpTick)
+-- After an accept, other quest givers' offers beside you are no news: only quests not on offer
+-- before it are. A watch already running goes on longer instead, or it would forget what the
+-- turn-in (or an earlier accept) before this one is still to unlock.
+function QuestEngine.WatchForFollowUp(afterAccept)
+    local mapID = FollowUpMap()
+    if not mapID then return end
+    local deadline = GetTime() + FOLLOWUP_WATCH
+    if afterAccept and followUp and followUp.mapID == mapID and GetTime() <= followUp.deadline then
+        followUp.deadline = deadline
+    else
+        followUp = { deadline = deadline, mapID = mapID, nextRequest = 0, before = OfferedNow(mapID) }
+    end
+    if afterAccept and followUp.known == nil then followUp.known = followUp.before end
+    GetServices().ScheduleOnce("quest_followup_watch", 0.5, FollowUpTick)
 end
 
 -- ============================================================
@@ -1501,12 +1548,23 @@ function QuestEngine.Initialize()
     errorEventFrame = errorEventFrame or CreateFrame("Frame")
     errorEventFrame:RegisterEvent("UI_ERROR_MESSAGE")
     errorEventFrame:RegisterEvent("QUEST_REMOVED")
+    errorEventFrame:RegisterEvent("BAG_UPDATE_DELAYED")
     errorEventFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
+        local rewardEngine = JustQuest.Core.GetModule("RewardEngine")
+        if event == "BAG_UPDATE_DELAYED" then
+            if rewardEngine and rewardEngine.OnBagsChanged then rewardEngine.OnBagsChanged() end
+            return
+        end
         if event == "UI_ERROR_MESSAGE" then
             -- arg1 = numeric error type, arg2 = localized message. Match either so
             -- it works whether or not LE_GAME_ERR_QUEST_LOG_FULL is defined.
             local isFull = (QUEST_LOG_FULL_ERR and arg1 == QUEST_LOG_FULL_ERR)
                         or (arg2 ~= nil and arg2 == ERR_QUEST_LOG_FULL)
+            -- Forever sometimes sends the English text instead of its own ERR_INV_FULL.
+            local bagsFull = arg2 ~= nil and (arg2 == ERR_INV_FULL or arg2 == "Inventory is full.")
+            if bagsFull and rewardEngine and rewardEngine.NoteInventoryFull then
+                rewardEngine.NoteInventoryFull()
+            end
             if isFull and not questLogFull then
                 questLogFull = true
                 JustQuest._lastProgressTime = nil  -- refused: no follow-up to hold the NPC's menu for

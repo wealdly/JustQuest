@@ -214,8 +214,22 @@ local function LeaveWindow()
     Flag("left")
 end
 
+-- A hand-in on its way: { quest, step, closed, said }. QUEST_TURNED_IN ends it; if the window closes
+-- (closed) and that never comes, it was refused.
+local handIn = nil
+
+local function SettleHandIn()
+    local sent = handIn
+    handIn = nil
+    if not (sent and sent.closed and talk and talk.steps[sent.step]) then return end
+    talk.steps[sent.step] = talk.steps[sent.step] .. " => refused"
+        .. (sent.said and ': "' .. sent.said .. '"' or "")
+    Flag("refused")
+end
+
 local function CloseTalk()
     if not talk then return end
+    SettleHandIn()
     LeaveWindow()
     local now = Clock()
     local flags = #talk.flags > 0 and table.concat(talk.flags, ",") or "ok"
@@ -463,8 +477,18 @@ local function InstallHooks()
     hook(nil, "DeclineQuest", function() return CurrentQuest("decline", "offer") end)
     hook(nil, "CompleteQuest", function() return CurrentQuest("complete", "progress") end)
     hook(nil, "GetQuestReward", function(choice)
-        return CurrentQuest("hand in", "reward") .. ((GetNumQuestChoices and GetNumQuestChoices() or 0) > 1
-            and " reward " .. Plain(choice) or "")
+        SettleHandIn()
+        local count = GetNumQuestChoices and GetNumQuestChoices() or 0
+        local text = CurrentQuest("hand in", "reward")
+        handIn = { quest = Plain(GetQuestID and GetQuestID() or 0), step = (talk and #talk.steps or 0) + 1 }
+        if count > 1 then return text .. " reward " .. Plain(choice) end
+        -- What the client knew: a page can open with its choices missing.
+        local questID = GetQuestID and GetQuestID() or 0
+        local call = GetServices().SafeCall
+        local loaded = HaveQuestRewardData and call(HaveQuestRewardData, questID)
+        return string.format("%s (choices %d, log %s, data %s)", text, count,
+            Plain(GetNumQuestLogChoices and call(GetNumQuestLogChoices, questID, true) or "?"),
+            loaded and "loaded" or "missing")
     end)
 end
 
@@ -535,12 +559,16 @@ end
 function handlers.QUEST_GREETING() OpenWindow("greeting", "quest list") end
 function handlers.QUEST_DETAIL() QuestWindow("offer") end
 function handlers.QUEST_PROGRESS() QuestWindow("progress") end
-function handlers.QUEST_COMPLETE() QuestWindow("reward") end
+function handlers.QUEST_COMPLETE()
+    if handIn and handIn.closed then SettleHandIn() end  -- else it answers this very page
+    QuestWindow("reward")
+end
 function handlers.GOSSIP_CLOSED(continuing)
     if not continuing and talk and talk.window and talk.window.kind == "menu" then LeaveWindow() end
     CloseTalkWhenIdle()
 end
 function handlers.QUEST_FINISHED()
+    if handIn then handIn.closed = true end
     if talk and talk.window and talk.window.kind ~= "menu" then LeaveWindow() end
     CloseTalkWhenIdle()
 end
@@ -549,6 +577,7 @@ function handlers.QUEST_ACCEPTED(questID)
     NoteOutcome("accepted " .. Plain(questID))
 end
 function handlers.QUEST_TURNED_IN(questID)
+    if handIn and handIn.quest == Plain(questID) then handIn = nil end
     Count("handed in")
     NoteOutcome("handed in " .. Plain(questID))
 end
@@ -574,6 +603,10 @@ function handlers.PLAYER_CHOICE_CLOSE() choice = nil end
 -- What the game told the player just after a step ("You have joined the queue...").
 local function OnMessage(_, message)
     if lastAction and Clock() - lastAction.at < 3 then NoteOutcome('"' .. Plain(message) .. '"') end
+end
+-- The game explains a refused hand-in in chat only. The last line before the window closes.
+function handlers.CHAT_MSG_SYSTEM(message)
+    if handIn and not (handIn.closed and handIn.said) then handIn.said = Plain(message) end
 end
 handlers.UI_INFO_MESSAGE = OnMessage
 handlers.UI_ERROR_MESSAGE = OnMessage

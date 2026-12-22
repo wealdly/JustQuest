@@ -562,7 +562,7 @@ local function CreateQuestOptions()
                     followUpCue = {
                         type = "toggle",
                         name = "Next-Quest Hint",
-                        desc = "When a follow-up quest appears just after the quest giver's window has closed, "
+                        desc = "When a turn-in or accept unlocks another quest just after the quest giver's window has closed, "
                             .. "show a short hint to talk to them again.",
                         width = "full",
                         order = 2,
