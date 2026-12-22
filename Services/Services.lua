@@ -73,7 +73,13 @@ local AUTOMATION_TIMERS = {
     "paced_QUEST_DETAIL", "paced_QUEST_PROGRESS", "paced_QUEST_COMPLETE",
 }
 
+-- What the open menu held when a pass looked at it and found nothing to do; nil when no pass
+-- has, or when that no longer stands (a step was taken, the player took over). Outlives the
+-- pass, so RecheckOpenDialog can tell a menu that changed later from one left to the player.
+local lastJudged = nil
+
 function Services.CancelAutomationTimers()
+    lastJudged = nil
     for _, key in ipairs(AUTOMATION_TIMERS) do
         Services.CancelScheduled(key)
     end
@@ -473,7 +479,31 @@ local function DialogFrameShown()
     return (QuestFrame and QuestFrame:IsShown()) or (GossipFrame and GossipFrame:IsShown()) or false
 end
 
+-- The game's own question about a gossip option (its cost, a code) was put to the player. Until
+-- they accept it, or the menu is opened again, what is left in that menu is theirs. A click of
+-- their own on another option moves on from it, to menus without an option they declined.
+local gossipPromptUnanswered = false
+local promptMenuClicked = false
+local promptedOptions = {}  -- [gossipOptionID] = true; UNKNOWN when a prompt named none
+local UNKNOWN = 0
+
+local function ClearGossipPrompt()
+    gossipPromptUnanswered, promptMenuClicked = false, false
+    promptedOptions = {}
+end
+
+local function IsPromptMenuOpen()
+    if not (gossipPromptUnanswered and GossipFrame and GossipFrame:IsShown()) then return false end
+    if not promptMenuClicked or promptedOptions[UNKNOWN] then return true end
+    for _, option in ipairs(Services.SafeCall(C_GossipInfo.GetOptions) or {}) do
+        -- One listed without an ID can't be told apart from the one they declined.
+        if not option.gossipOptionID or promptedOptions[option.gossipOptionID] then return true end
+    end
+    return false
+end
+
 local function OnDialogFrameShow(frame)
+    if frame == GossipFrame then ClearGossipPrompt() end
     local other = (frame == QuestFrame) and GossipFrame or QuestFrame
     local continuing = (other and other:IsShown()) or (GetTime() - dialogClosedAt) < REINTERACT_GAP
                        or Services.IsDialogContinuing()
@@ -508,6 +538,34 @@ function Services.SetupFastModeHooks()
             frame:HookScript("OnHide", OnDialogFrameHide)
             frame._jqFastHooked = true
         end
+    end
+    if hooksecurefunc and StaticPopup_Show and not JustQuest._gossipPromptHooked then
+        JustQuest._gossipPromptHooked = true
+        hooksecurefunc("StaticPopup_Show", function(which, _, _, data)
+            if which == "GOSSIP_CONFIRM" or which == "GOSSIP_ENTER_CODE" then
+                gossipPromptUnanswered, promptMenuClicked = true, false
+                if type(data) == "table" then data = data.optionID end
+                promptedOptions[data or UNKNOWN] = true
+            end
+        end)
+        -- The game's own menu buttons select by index. With a prompt up, this is the click that
+        -- raised it, not one that moved on from it.
+        hooksecurefunc(C_GossipInfo, "SelectOptionByIndex", function()
+            if gossipPromptUnanswered and not Services.IsPlayerDecisionOpen() then
+                promptMenuClicked = true
+            end
+        end)
+        -- Both prompts answer by selecting the option again with their text; a plain click on an
+        -- option, the player's or ours, passes none.
+        hooksecurefunc(C_GossipInfo, "SelectOption", function(_, text)
+            if gossipPromptUnanswered and text ~= nil then
+                ClearGossipPrompt()
+                -- Seeded with the menu just answered: until the server replies there is
+                -- nothing new in it, and its other options are not the next step.
+                Services.ScheduleContentCheck(Services.GetTiming("REINTERACT_CHECK_DELAY", 0.15),
+                    "gossip_prompt_accepted", (Services.ContentFingerprint()))
+            end
+        end)
     end
 end
 
@@ -578,6 +636,11 @@ local function OnInteractionEvent(_, event, arg1)
         wipe(activeInteractions)
         return
     end
+    -- The conversation led to a service window, so a "continuing" close has nothing left to
+    -- bridge. Kept, it made the next NPC part of a conversation the player had taken over.
+    if event:find("PLAYER_INTERACTION", 1, true) and not IsDrivenInteraction(arg1) then
+        dialogContinuingUntil = 0
+    end
     -- Ordering log (debug only): one line per dialog / interaction event, timestamped, so a
     -- real turn-in shows exactly what the server sends between one window and the next.
     if JustQuest._debugMode then
@@ -636,6 +699,58 @@ function Services.HasInterferingFrame()
         end
     end
     return nil
+end
+
+-- Popups that ask the player about the very step JustQuest was on (a paid or coded option, a
+-- costly turn-in, a PvP quest, JustQuest's own currency prompt). Declining one is an answer, so
+-- nothing that waited for the screen to clear may carry on after it.
+local DECISION_POPUPS = {
+    "GOSSIP_CONFIRM", "GOSSIP_ENTER_CODE",
+    "CONFIRM_COMPLETE_EXPENSIVE_QUEST", "CONFIRM_ACCEPT_PVP_QUEST",
+    "JUSTQUEST_CONFIRM_CURRENCY", "JUSTQUEST_CONFIRM_CURRENCY_ONCE",
+}
+
+function Services.IsPlayerDecisionOpen()
+    if not StaticPopup_Visible then return false end
+    for _, which in ipairs(DECISION_POPUPS) do
+        if StaticPopup_Visible(which) then return true end
+    end
+    return false
+end
+
+-- True when the only thing stopping automation is an unrelated popup (a party invite, a summon)
+-- or a service window: it will be gone in a moment, so the step is worth waiting for. False for
+-- everything that means "leave this to the player".
+function Services.IsBlockedForNow()
+    if not (HasActiveStaticPopup() or Services.HasInterferingFrame()) then return false end
+    if Services.IsPlayerDecisionOpen() then return false end
+    return not UnitIsDeadOrGhost("player") and not Services.InSpecialControlState()
+        and Services.ShouldAutomate() and Services.IsAutomationEnabled() and true or false
+end
+
+-- ============================================================
+-- Follow-up window
+-- ============================================================
+-- A turn-in or accept in a conversation: the same NPC's next quest may still be on its way.
+-- The NPC is remembered so the hold never lands on the next one the player talks to. It may be
+-- a secret value: compared only through GossipEngine.SameNPC.
+function Services.NoteProgress(npc)
+    JustQuest._lastProgressTime = GetTime()
+    JustQuest._lastProgressNPC = npc or Services.SafeCall(UnitGUID, "npc") or JustQuest._dialogNPC
+end
+
+-- Returns whether a follow-up may still arrive from the NPC being talked to, and the seconds
+-- since the progress. An NPC that can't be told apart counts as the same one.
+function Services.IsFollowUpExpected()
+    local since = GetTime() - (JustQuest._lastProgressTime or 0)
+    if since >= (JustQuest.Constants.TIMING.RE_PUMP_TOTAL_TIME or 3.5) then return false, since end
+    local gossipEngine = JustQuest.Core.GetModule("GossipEngine")
+    local current = Services.SafeCall(UnitGUID, "npc")
+    if JustQuest._lastProgressNPC and current and gossipEngine and gossipEngine.SameNPC
+       and not gossipEngine.SameNPC(current, JustQuest._lastProgressNPC) then
+        return false, since
+    end
+    return true, since
 end
 
 -- ============================================================
@@ -704,10 +819,13 @@ end
 function Services.InSpecialControlState()
     if UnitHasVehicleUI and UnitHasVehicleUI("player") then return true end
     if UnitInVehicle and UnitInVehicle("player") then return true end
-    if HasOverrideActionBar and HasOverrideActionBar() then return true end
-    if HasVehicleActionBar and HasVehicleActionBar() then return true end
-    if IsPossessBarVisible and IsPossessBarVisible() then return true end
-    return false
+    -- The globals of the same names are deprecated and may be absent on either client.
+    local bar = C_ActionBar or {}
+    local hasOverride = bar.HasOverrideActionBar or HasOverrideActionBar
+    local hasVehicle = bar.HasVehicleActionBar or HasVehicleActionBar
+    local possessed = bar.IsPossessBarVisible or IsPossessBarVisible
+    return (hasOverride and hasOverride()) or (hasVehicle and hasVehicle())
+        or (possessed and possessed()) or false
 end
 
 -- Base validation gate - shared by all automation paths.
@@ -882,9 +1000,8 @@ local function DispatchContent(reason, rawActive, rawAvailable, snapshot)
         -- Closing it as flavor (fast mode) or concluding the NPC here threw away the very
         -- window that quest was about to appear in. Hold: report "not examined" so the poll
         -- keeps looking every tick, and keep the hidden frame from being revealed meanwhile.
-        local sinceProgress = GetTime() - (JustQuest._lastProgressTime or 0)
-        if GossipFrame and GossipFrame:IsShown()
-           and sinceProgress < (JustQuest.Constants.TIMING.RE_PUMP_TOTAL_TIME or 3.5) then
+        local followUpExpected, sinceProgress = Services.IsFollowUpExpected()
+        if GossipFrame and GossipFrame:IsShown() and followUpExpected then
             Services.Debug("Services", string.format("Empty dialog %.1fs after a turn-in/accept - waiting for the next quest", sinceProgress))
             JustQuest._lastProcessingTime = GetTime()
             return false, false
@@ -928,11 +1045,12 @@ local function DispatchContent(reason, rawActive, rawAvailable, snapshot)
 
     if contentType == "legacy" or contentType == "greeting_visible" then
         if questEngine and questEngine.ProcessLegacyQuestGreeting then
-            questEngine.ProcessLegacyQuestGreeting()
+            -- Same answer as OnGossipShow below. Reporting "handled" whatever happened ended
+            -- the poll on the first look, so a quest that joined the open list, or turned
+            -- complete in it, was never taken.
+            local handled, waiting = questEngine.ProcessLegacyQuestGreeting()
+            return handled and true or false, not waiting
         end
-        -- The legacy path runs its own data poll (PollForLegacyQuestData) and re-schedules
-        -- itself past its re-entry cooldown, so report handled either way rather than
-        -- stacking a second poll on top of it.
         return true, true
     end
 
@@ -1002,6 +1120,21 @@ function Services.GossipOptionsFingerprint(options)
     return tostring(forced == true) .. "|" .. table.concat(parts, ";")
 end
 
+-- The quest greeting window's list. Read only while that window is open: its data outlives it.
+local function GreetingPrint()
+    if not (QuestFrameGreetingPanel and QuestFrameGreetingPanel:IsVisible()) then return "" end
+    local parts = {}
+    for i = 1, GetNumActiveQuests and GetNumActiveQuests() or 0 do
+        local _, isComplete = GetActiveTitle(i)
+        parts[#parts + 1] = tostring(GetActiveQuestID and GetActiveQuestID(i)) .. (isComplete and "c" or "")
+    end
+    parts[#parts + 1] = "/"
+    for i = 1, GetNumAvailableQuests and GetNumAvailableQuests() or 0 do
+        parts[#parts + 1] = tostring((select(5, GetAvailableQuestInfo(i))))
+    end
+    return table.concat(parts, ",")
+end
+
 -- Returns the print, lists, and synchronous-pass snapshot. Never retain the snapshot for
 -- a timer or action retry: a new pass must observe new content and live safety state.
 local function ContentFingerprint()
@@ -1009,11 +1142,12 @@ local function ContentFingerprint()
     local available = Services.SafeCall(C_GossipInfo and C_GossipInfo.GetAvailableQuests)
     local options   = Services.SafeCall(C_GossipInfo and C_GossipInfo.GetOptions)
     local optionsPrint = Services.GossipOptionsFingerprint(options)
-    return string.format("%s|%s|%s|%d:%d|%s%s",
+    return string.format("%s|%s|%s|%d:%d|%s|%s%s",
         QuestListPrint(active), QuestListPrint(available),
         optionsPrint,
         GetNumActiveQuests and GetNumActiveQuests() or -1,
         GetNumAvailableQuests and GetNumAvailableQuests() or -1,
+        Services.SafeCall(GreetingPrint) or "",
         (GossipFrame and GossipFrame:IsShown()) and "G" or "",
         (QuestFrame and QuestFrame:IsShown()) and "Q" or ""), active, available, {
             options = options or {}, optionsFingerprint = optionsPrint,
@@ -1047,6 +1181,13 @@ local function RunDispatchTick()
     local st = pass
     if not st then return end
 
+    -- The game is asking the player about the step just taken, or asked and was declined. This
+    -- look is over: accepting starts a new one, declining must not lead to the next option.
+    if Services.IsPlayerDecisionOpen() or IsPromptMenuOpen() then
+        pass, lastJudged = nil, nil
+        return
+    end
+
     -- Hold to the step pace before looking: a pass that acts now would answer a window
     -- the previous step only just opened. Deadline and gap are untouched - this only
     -- moves the look later, by at most one pace.
@@ -1074,8 +1215,18 @@ local function RunDispatchTick()
         end
         -- The handler may have queued a NEW pass (e.g. after a selection); that one owns
         -- the poll now.
+        if handled then
+            lastJudged = nil
+        elseif examined then
+            lastJudged = print_
+        end
         if pass ~= st then return end
         if handled then pass = nil return end
+        -- Only an unrelated popup or a service window is in the way: keep the look alive until
+        -- it closes, however long the player takes over it.
+        if not examined and Services.IsInteractionFrameOpen() and Services.IsBlockedForNow() then
+            st.deadline = math.max(st.deadline, GetTime() + 1.0)
+        end
     end
 
     local now = GetTime()
@@ -1113,11 +1264,26 @@ end
 -- server has sent something NEW. After a gossip selection the client still holds the old
 -- menu until the reply lands; an unseeded check at 0.15s re-judged that stale menu, found
 -- nothing, and concluded the NPC (and flashed the frame) before the real menu arrived.
+-- The seed outlives its own request: any other event in the meantime (quest data loading, a late
+-- accept) asked for an unseeded look, which took a second option from the menu just answered.
+local answeredMenu = nil  -- { print, at }
+
 local function RequestDispatch(delay, reason, seedPrint)
     local now = GetTime()
+    if seedPrint then
+        answeredMenu = { print = seedPrint, at = now }
+    elseif reason == "gossip_options_refreshed" or reason:find("coalesced_", 1, true) then
+        answeredMenu = nil
+    elseif answeredMenu and now - answeredMenu.at < JustQuest.Constants.TIMING.MENU_REPLY_WAIT then
+        seedPrint = answeredMenu.print
+    end
     local due = now + (delay or 0.1)
     local TIMING = JustQuest.Constants.TIMING
+    -- A menu that opens right after a turn-in / accept is part of the same wait for the next
+    -- quest, whichever event asked for this look.
+    local progressAt = JustQuest._lastProgressTime
     local watch = WATCH_REASONS[reason]
+        or (progressAt and now - progressAt < (TIMING.RE_PUMP_WATCH_GAP or 2.0))
     local deadline = now + (watch and (TIMING.RE_PUMP_WATCH_TIME or 15) or (TIMING.RE_PUMP_TOTAL_TIME or 1.0))
     local gap = watch and (TIMING.RE_PUMP_WATCH_GAP or 2.0) or FRAME_GAP
     local st = pass
@@ -1129,9 +1295,8 @@ local function RequestDispatch(delay, reason, seedPrint)
         st.delay = math.min(st.delay, delay or 0.1)  -- fresh activity: restart quick ticks
         st.reason = reason
         st.closedSince = nil
-        -- A new event is content nobody has judged yet - unless it's a seeded post-action
-        -- check, which by definition wants the current content ignored.
-        if not seedPrint then st.lastPrint = nil end
+        -- A new event is content nobody has judged yet - unless its menu was just answered.
+        st.lastPrint = seedPrint
         return
     end
 
@@ -1146,6 +1311,25 @@ end
 -- Unified content check scheduler - every repump / trigger goes through RequestDispatch.
 function Services.ScheduleContentCheck(delay, reason, seedPrint)
     RequestDispatch(delay, reason or "unspecified", seedPrint)
+end
+
+-- An open quest list can change long after its poll ended: a party member's kill completes a
+-- quest, an event ends. The game redraws the menu without an event of its own beyond
+-- QUEST_LOG_UPDATE, so look again then - but only at a menu a pass already found nothing in.
+-- One that was cut short (a modifier, a declined confirm) is not picked up again from here.
+-- rulesChanged: the menu is the same but the answer may not be (a quest log slot freed up).
+function Services.RecheckOpenDialog(rulesChanged)
+    if not lastJudged then return end
+    if activeTimers[DISPATCH_KEY] then
+        -- Still being watched, but the watch skips a menu that has not changed.
+        if rulesChanged and pass then pass.lastPrint = nil end
+        return
+    end
+    if not ((GossipFrame and GossipFrame:IsShown())
+            or (QuestFrameGreetingPanel and QuestFrameGreetingPanel:IsVisible())) then return end
+    if not (Services.ShouldAutomate() and Services.IsAutomationEnabled()) then return end
+    if not rulesChanged and (ContentFingerprint()) == lastJudged then return end
+    RequestDispatch(Services.GetTiming("GOSSIP_EVENT_DISPATCH", 0.05), "open_dialog_changed")
 end
 
 -- Legacy compatibility wrapper

@@ -140,17 +140,39 @@ repeat history and the failed-menu fingerprint clear only where a conversation r
   `Services.IsAutomationContextAllowed` refuses every pass (`HasActiveStaticPopup`), and that
   gate is what keeps confirms with the player. The old `OnGossipConfirm` handler only ran if
   our event handler beat the popup, and then it zeroed chain depth.
-- `QUEST_ACCEPTED` ends JustQuest's step (`SetState("IDLE")`, `ResetChainState`) only for the
-  quest it is accepting (`QuestEngine.IsAcceptingQuest`). It also fires for bonus objectives and
-  world quests picked up mid-conversation; a missed match is cleaned up by SafetyEngine's
-  periodic recovery. An auto-accept quest the server accepted before `QUEST_DETAIL` reached us
-  does not match either, so it relies on the same recovery.
+- `QUEST_ACCEPTED` resets the chain (`ResetChainState`) only for the quest JustQuest is accepting
+  (`QuestEngine.IsAcceptingQuest`). It also fires for bonus objectives and world quests picked up
+  mid-conversation. It never changes the state: `OnQuestDetail` already ended the step, and the
+  next quest's pick can be running by the time the event lands (see below).
 - `SameNPC` (pcall-guarded) treats a pair it cannot compare (a secret GUID under 12.0 taint) as
   the same NPC. That is the fail-safe side for every caller: the failed-menu fingerprint and the
   concluded-conversation stand-down keep leaving the menu to the player, and `OnTargetChanged`
   keeps the loop guards. Answering "different NPC" would re-enable the walk on what may be the
   same menu. Avoiding the comparison error and failing safe are the same decision; chain depth
   and the failed-menu time decay remain the backstop.
+
+**Measured on WoW Forever** (122 recorded sessions, 9 November to 6 December 2026; medians):
+
+| From | To | Time |
+|---|---|---|
+| `GOSSIP_SHOW` | `QUEST_DETAIL` / `QUEST_PROGRESS` | 0.29s / 0.31s |
+| `QUEST_PROGRESS` | `QUEST_COMPLETE` | 0.27s (never under 0.24s) |
+| `QUEST_COMPLETE` | `QUEST_TURNED_IN` | 0.16s |
+| `QUEST_DETAIL` | `QUEST_ACCEPTED` | 0.35s |
+
+- The server is the wait. `STEP_PACE` (0.25s) has mostly run out by the time a window opens, so
+  lowering it saves next to nothing here. `GOSSIP_EVENT_DISPATCH` is added in full to a menu
+  that arrives after the pace, so it is kept to about a frame. Not 0: it seeds the poll's back-off.
+- **`QUEST_ACCEPTED` can land after the NPC's next menu.** So an offer is stamped when it is picked
+  (`recentAcceptAttempts`) and cleared when any quest window opens (`NoteWindowOpened`: a
+  repeatable hand-in opens its progress page), the follow-up hold starts at `AcceptQuest`, and
+  only the offer page is closed after an accept.
+- `QUEST_DATA_LOAD_RESULT` fires all the time, menus open or not. A menu whose option was just
+  taken stays ignored for `MENU_REPLY_WAIT` whatever else asks for a look (`answeredMenu`).
+- `QUEST_TURNED_IN` came at most 0.06s after the reward window closed, so nothing waits for a late
+  one. It also fires for quests finishing in the field; those do not end a running step.
+- `QUEST_ITEM_UPDATE` never fired while a progress or reward page was up, so uncached reward
+  items are found by polling (`REWARD_RETRY_DELAY`).
 
 ---
 
@@ -746,6 +768,39 @@ end
 ```
 
 ---
+
+### Pitfall 8: Treating a Quest Window's Event as Repeatable
+
+QUEST_DETAIL, QUEST_PROGRESS and QUEST_COMPLETE fire once per window. Anything that refuses or
+cancels the step at that moment loses it unless something asks again:
+
+- An unrelated popup or service window: `Core.lua` `RetryPanel` repeats the look while the same
+  panel shows the same quest. `Services.IsPlayerDecisionOpen` lists the popups that are the
+  player's answer about the step itself; the running poll ends when one opens and nothing
+  resumes after it.
+- PLAYER_TARGET_CHANGED while a dialog is open: `GossipEngine.OnTargetChanged` clears the loop
+  guards but keeps the pending timers.
+- An open menu whose quests change after its poll ended: `Services.RecheckOpenDialog`, on
+  QUEST_LOG_UPDATE. It only looks at a menu a pass found nothing in. `lastJudged` is cleared by
+  a modifier, a step taken or a decision popup, so this recheck does not resume a menu that was
+  cut short. Other events (a turn-in, quest data arriving) can still start a pass after a
+  modifier tap.
+- A gossip cost or code prompt marks the menu as the player's (`gossipPromptUnanswered`, hooks
+  on StaticPopup_Show and C_GossipInfo.SelectOption) until they accept it or the menu reopens.
+  Accepting may leave the same menu up without a GOSSIP_SHOW, so the hook starts a new look.
+  A sub-menu can arrive without the frame closing, so after declining, the player's click on
+  another option (`SelectOptionByIndex`, which the game's menu buttons use) lets automation carry
+  on in menus that hold none of the declined options (`IsPromptMenuOpen`). Matched by option ID,
+  not by content: the declined menu stays the player's when it changes or is come back to.
+- `UPDATE_OVERRIDE_ACTIONBAR` / `UPDATE_POSSESS_BAR` have no payload and also fire when a bar ends,
+  so `OnControlStateEnter` cancels pending steps for them only while
+  `Services.InSpecialControlState` is true. If the event beats the state, each pending step still
+  checks it again before acting.
+- Tracker popups wait on the `tracker_popups` timer, which is deliberately not in
+  `AUTOMATION_TIMERS`: the dialog closing is what they wait for.
+
+The hold after a turn-in belongs to one NPC (`Services.NoteProgress` / `IsFollowUpExpected`).
+Offline coverage: `Tests/MissedSteps.lua`.
 
 ## Event Timing Diagram
 

@@ -166,7 +166,8 @@ function GameData.ExtractItemInfo(itemLink)
         itemLevel = effectiveItemLevel,
         requiredLevel = reqLevel,
         equipSlot = equipSlot,
-        isEquippable = equipSlot and equipSlot ~= "",
+        classID = classID,
+        isEquippable = GameData.IsGearSlot(equipSlot),
         vendorPrice = vendorPrice or 0,
         isMount = isMount,
         isPet = isPet,
@@ -191,6 +192,13 @@ function GameData.GetEquippedItemLevel(slotID)
         C_Item.GetDetailedItemLevelInfo(itemLink)) or 0
 end
 
+-- Whether an equip location means worn gear. For everything else the client's own item data
+-- says either "" or INVTYPE_NON_EQUIP_IGNORE; read as a slot, the second made a consumable
+-- skip its review and count as gear for an empty slot.
+function GameData.IsGearSlot(equipSlot)
+    return equipSlot ~= nil and equipSlot ~= "" and equipSlot ~= "INVTYPE_NON_EQUIP_IGNORE"
+end
+
 function GameData.GetCurrentEquippedLevel(equipSlot)
     if not equipSlot or equipSlot == "" then 
         return 0 
@@ -211,10 +219,11 @@ function GameData.GetCurrentEquippedLevel(equipSlot)
         return GameData.GetEquippedItemLevel(16)
     end
 
-    -- Handle multiple slots (rings, trinkets) - get lowest
+    -- Handle multiple slots (rings, trinkets) - get lowest; a free one takes the item as it is
     if type(slots) == "table" then
         local lowest = nil
         for _, slotID in ipairs(slots) do
+            if not GetInventoryItemLink("player", slotID) then return 0 end
             local level = GameData.GetEquippedItemLevel(slotID)
             if level > 0 and (not lowest or level < lowest) then
                 lowest = level
@@ -224,6 +233,19 @@ function GameData.GetCurrentEquippedLevel(equipSlot)
     end
     
     return 0
+end
+
+-- Whether a slot this item goes in is really empty. A worn item whose level can't be read also
+-- reports level 0, and is no free slot.
+function GameData.HasFreeSlot(equipSlot)
+    local slots = JustQuest.Constants.EQUIPMENT_SLOTS[equipSlot]
+    if not slots then return false end
+    if equipSlot == "INVTYPE_WEAPON" and not GameData.OneHanderFitsOffHand() then slots = 16 end
+    if type(slots) == "number" then return not GetInventoryItemLink("player", slots) end
+    for _, slotID in ipairs(slots) do
+        if not GetInventoryItemLink("player", slotID) then return true end
+    end
+    return false
 end
 
 function GameData.IsCollectibleKnown(itemInfo)
@@ -282,7 +304,7 @@ function GameData.RewardReviewReason(itemLink)
     if classID == IC.RECIPE then return "recipe or learning book" end
     if quality >= 5 then return "special-quality reward" end
     if classID == IC.PROFESSION then return "profession equipment" end
-    if equipSlot and equipSlot ~= "" then return nil end
+    if GameData.IsGearSlot(equipSlot) then return nil end
     -- Only ordinary consumables and trade goods are candidates for automatic vendor ranking.
     -- Other classes include containers, quest items, collectibles, and miscellaneous tokens.
     if classID ~= IC.CONSUMABLE and classID ~= IC.TRADEGOODS then return "special reward category" end
@@ -323,7 +345,7 @@ function GameData.IsSignificantReward(choiceIndex)
         itemInfo[1], itemInfo[2], itemInfo[3], itemInfo[4], itemInfo[5], 
         itemInfo[6], itemInfo[7], itemInfo[8], itemInfo[9], itemInfo[10], itemInfo[11], itemInfo[12], itemInfo[13], itemInfo[14]
     
-    local isEquippable = equipSlot and equipSlot ~= ""
+    local isEquippable = GameData.IsGearSlot(equipSlot)
     if not isEquippable then 
         return false 
     end
@@ -491,14 +513,19 @@ end
 -- True when the main hand holds a two-hander and the off-hand is empty: anything put in the
 -- off-hand now takes the two-hander off with it. An empty slot 17 is not free there, so a
 -- shield, frill or second weapon is no "fills an empty slot" upgrade. Titan's Grip lets a
--- two-hander share the hands with something else, so it is exempt.
+-- two-hander share the hands with something else, so it is exempt; a Retail bow, gun or
+-- crossbow sits in the main hand and never shares them.
 local TITANS_GRIP = 46917
 function GameData.MainHandBlocksOffHand()
     if GetInventoryItemLink("player", 17) then return false end
     local main = GetInventoryItemLink("player", 16)
     if not main then return false end
-    local ok, _, _, _, invType = pcall(C_Item.GetItemInfoInstant, main)
-    if not ok or invType ~= "INVTYPE_2HWEAPON" then return false end
+    local ok, _, _, _, invType, _, _, subclassID = pcall(C_Item.GetItemInfoInstant, main)
+    if not ok then return false end
+    if not JustQuest.Constants.IS_FOREVER and (invType == "INVTYPE_RANGED" or invType == "INVTYPE_RANGEDRIGHT") then
+        return subclassID ~= JustQuest.Constants.WEAPON_SUBCLASS.WAND
+    end
+    if invType ~= "INVTYPE_2HWEAPON" then return false end
     if IsPlayerSpell and IsPlayerSpell(TITANS_GRIP) then return false end
     return true
 end

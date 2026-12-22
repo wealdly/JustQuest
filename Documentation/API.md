@@ -44,6 +44,13 @@ Checks that run before JustGear is asked, on both clients: profession tools are 
 upgrades; on Retail an off-hand the player cannot use (`GameData.OffHandBlocked`) is not an
 upgrade.
 
+Gray gear is never asked about. White gear is, when its slot is in `Constants.EQUIPMENT_SLOTS`;
+with no opinion on it (`nil`) it goes by vendor value on both clients instead of the `nil` row
+above. A white upgrade, or white gear JustGear leaves to the player, only counts when no better
+piece is an upgrade. `pawnPercentUpgrade` is relative to the replaced item and is a floor for best-in-slot
+matches, so `pawnPercentUpgrade * baselineScore` is not a usable cross-slot gain (it is 0 for an
+empty slot). Ranking by real gain needs a new field from JustGear.
+
 ## Read by siblings: old keys in `JustQuestDB`
 
 JustQuest no longer has defaults for these, but must not delete them from its saved variables:

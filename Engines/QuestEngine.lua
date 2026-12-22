@@ -42,6 +42,8 @@ local function NoteHandInLeft(questID)
     end
 end
 
+QuestEngine.NoteHandInLeft = NoteHandInLeft
+
 -- now is passed in so one ordering pass judges every quest against the same moment.
 local function RecentlyLeft(questID, now)
     local leftAt = leftHandIns[questID]
@@ -395,6 +397,7 @@ local function ProcessAvailableQuests(visible)
             services.Debug("Quest", "Accept: " .. questType .. " " .. (quest.title or "Unknown") .. " (ID: " .. tostring(quest.questID) .. ")")
         end
 
+        recentAcceptAttempts[quest.questID] = GetTime()  -- until its window opens: NoteWindowOpened
         if SelectQuest(C_GossipInfo.SelectAvailableQuest, quest.questID) then
             return true
         end
@@ -466,21 +469,22 @@ end
 -- Event Handlers
 -- ============================================================
 
+-- Returns handled, waiting - see OnGossipShow.
 function QuestEngine.ProcessLegacyQuestGreeting()
     local services = GetServices()
     local safetyEngine = GetSafetyEngine()
 
-    if not services then return end
+    if not services then return false end
     
     -- Modifier held: bypass automation so player can interact manually
     if not services.ShouldAutomate() then
         services.RestoreAutomationFrames()
-        return
+        return false, true
     end
     
     -- Simple safety checks
     if not (services.IsAutomationContextAllowed and services.IsAutomationContextAllowed()) then
-        return
+        return false, true
     end
     
     -- Prevent rapid re-entry (same cooldown as OnGossipShow)
@@ -492,12 +496,12 @@ function QuestEngine.ProcessLegacyQuestGreeting()
         -- Defer, don't drop: a greeting re-sent right after a turn-in lands inside this
         -- window, and nothing else would come back for it.
         services.ScheduleContentCheck(cooldown - (GetTime() - lastResetTime) + 0.01, "legacy_greeting_cooldown")
-        return
+        return false, true
     end
     
     if not (safetyEngine and safetyEngine.CanProcess()) then
         if services.OutputHalt then services.OutputHalt("legacy_greeting") end
-        return
+        return false, true
     end
     
     -- Poll for data if needed (greeting frame visible but no quest data)
@@ -515,7 +519,9 @@ function QuestEngine.ProcessLegacyQuestGreeting()
                 10,
                 function()
                     JustQuest._legacyGreetingPolling = nil
-                    QuestEngine.ProcessLegacyQuestGreeting()
+                    -- Through the dispatcher, so the list keeps being watched if there is
+                    -- nothing to take in it yet.
+                    services.ScheduleContentCheck(0, "legacy_greeting_data")
                 end,
                 function()
                     JustQuest._legacyGreetingPolling = nil
@@ -524,18 +530,12 @@ function QuestEngine.ProcessLegacyQuestGreeting()
                     end
                 end
             )
-            return
-        else
-            return  -- Already polling
         end
+        return true  -- the data poll owns the wait
     end
     
     -- Clear polling flag (data available or frame not visible)
     JustQuest._legacyGreetingPolling = nil
-    
-    if not StartProcessing() then
-        return
-    end
     
     local rawActive, rawAvailable = {}, {}
     for i = 1, numActive do
@@ -553,17 +553,29 @@ function QuestEngine.ProcessLegacyQuestGreeting()
             isLegendary = legendary, isImportant = important, isMeta = meta,
         }
     end
-    local active, available = QuestEngine.GetActionableQuests(rawActive, rawAvailable, JustQuest._debugMode)
+    local active, available, pending = QuestEngine.GetActionableQuests(rawActive, rawAvailable, JustQuest._debugMode)
+    if #active == 0 and #available == 0 and (pending or services.IsFollowUpExpected()) then
+        -- Keep a hidden frame hidden only for a quest that is listed and about to be ready.
+        if pending then JustQuest._lastProcessingTime = GetTime() end
+        return false, true
+    end
+
+    if not StartProcessing() then
+        return false, true
+    end
+
     for _, quest in ipairs(LeftHandInsLast(active)) do
         recentTurnInAttempts[quest.questID] = GetTime()
-        if SelectQuest(SelectActiveQuest, quest.index) then return end
+        if SelectQuest(SelectActiveQuest, quest.index) then return true end
     end
     for _, quest in ipairs(OrderAvailable(available)) do
-        if SelectQuest(SelectAvailableQuest, quest.index) then return end
+        recentAcceptAttempts[quest.questID] = GetTime()
+        if SelectQuest(SelectAvailableQuest, quest.index) then return true end
     end
     
     -- No quests to process - reset
     ResetProcessing()
+    return false
 end
 
 -- Lists and snapshot are optional and scoped to this synchronous dispatch only.
@@ -596,9 +608,13 @@ function QuestEngine.OnGossipShow(rawActive, rawAvailable, snapshot)
         -- walks off to the vendor or a chatter branch and leaves the menu it was coming to.
         -- Quests we merely won't act on (blocked, trivial, type off, log full, not complete)
         -- were dropped above and hold nothing.
-        local sinceProgress = GetTime() - (JustQuest._lastProgressTime or 0)
-        local followUpWindow = sinceProgress < (JustQuest.Constants.TIMING.RE_PUMP_TOTAL_TIME or 3.5)
-        if pending or followUpWindow then
+        -- A "(Quest)" option in the menu is that follow-up, so it alone is not held.
+        local followUpWindow, sinceProgress = services.IsFollowUpExpected()
+        local gossip = JustQuest.Core.GetModule("GossipEngine")
+        if followUpWindow and not pending and gossip and gossip.HasFollowUpOption
+           and gossip.HasFollowUpOption(snapshot) then
+            snapshot.followUpOnly = true
+        elseif pending or followUpWindow then
             if services.Debug then
                 services.Debug("Quest", pending and "Quest step still in flight - holding gossip"
                     or string.format("No quest yet %.1fs after a turn-in/accept - holding gossip for the follow-up", sinceProgress))
@@ -635,16 +651,63 @@ function QuestEngine.OnGossipShow(rawActive, rawAvailable, snapshot)
             ResetProcessing()
         end
         
-        return gossipHandled
+        return gossipHandled, not gossipHandled and snapshot ~= nil and snapshot.followUpOnly == true
     end
     
     ResetProcessing()
     return false
 end
 
+-- A tracker popup opens in the one quest window there is, so it waits until the player's
+-- conversation is over: opening it over an NPC's list or a reward left to choose lost those.
+-- Closed only counts once it has lasted, not between two windows of the same conversation.
+-- A popup just asked for counts as open: its window comes from the server, and asking for another
+-- meanwhile replaced it.
+local DIALOG_SETTLE = 1.0
+local POPUP_RECHECK = 0.1
+local trackerOpenedAt = -DIALOG_SETTLE
+local function DialogInUse(services)
+    return services.DialogClosedFor() < DIALOG_SETTLE or services.IsDialogContinuing()
+        or GetTime() - trackerOpenedAt < DIALOG_SETTLE
+end
+
+-- Popups waiting for the conversation to end, on one timer so they open one at a time. It is
+-- not an AUTOMATION_TIMERS key: closing that conversation, or a target change after it, is what
+-- they are waiting for and must not drop them. Every gate still runs when they open.
+local pendingAutoComplete = {}
+local OpenTrackerPopups
+
+local function WaitForDialogEnd(services, delay)
+    if not services.IsScheduled("tracker_popups") then
+        services.ScheduleOnce("tracker_popups", delay, OpenTrackerPopups)
+    end
+end
+
+function OpenTrackerPopups()
+    local services = GetServices()
+    local safetyEngine = GetSafetyEngine()
+    -- The player got to one first, from the tracker: its turn is over.
+    if QuestFrame and QuestFrame:IsShown() then
+        local shown = GetQuestID and GetQuestID()
+        for i = #pendingAutoComplete, 1, -1 do
+            if pendingAutoComplete[i] == shown then table.remove(pendingAutoComplete, i) end
+        end
+    end
+    if DialogInUse(services) or services.IsBlockedForNow() or (safetyEngine and safetyEngine.IsBusy()) then
+        return WaitForDialogEnd(services, POPUP_RECHECK)
+    end
+    local questID = table.remove(pendingAutoComplete, 1)
+    if not questID then return QuestEngine.OnQuestLogUpdate() end
+    -- Handed in or dropped meanwhile: nothing left to open.
+    if C_QuestLog.IsOnQuest(questID) then QuestEngine.OnQuestAutoComplete(questID) end
+    WaitForDialogEnd(services, DIALOG_SETTLE)  -- time for this one's window to appear
+end
+
 function QuestEngine.OnQuestLogUpdate()
     local services = GetServices()
     local safetyEngine = GetSafetyEngine()
+
+    if services and services.RecheckOpenDialog then services.RecheckOpenDialog() end
 
     -- Don't open popup frames if already processing — one deferred re-check. Popups are the
     -- only thing this handler acts on, so with none there's nothing to defer; and with one
@@ -667,6 +730,10 @@ function QuestEngine.OnQuestLogUpdate()
     
     local numPopups = GetNumAutoQuestPopUps()
     if numPopups == 0 then return end
+
+    if DialogInUse(services) or services.IsBlockedForNow() or #pendingAutoComplete > 0 then
+        return WaitForDialogEnd(services, POPUP_RECHECK)
+    end
     
     -- Only run full CanAutomate check when there are actually popups to process
     if not services.CanAutomate() then return end
@@ -685,7 +752,8 @@ function QuestEngine.OnQuestLogUpdate()
             if popupType == "COMPLETE" then
                 shouldProcess = not safetyEngine or safetyEngine.ShouldCompleteQuest(questID)
             else
-                shouldProcess = safetyEngine and safetyEngine.ShouldAcceptQuest(questID)
+                -- Log full: opening it could only fail, and would take the tracker's button away.
+                shouldProcess = not questLogFull and safetyEngine and safetyEngine.ShouldAcceptQuest(questID)
             end
 
             if services.Debug then
@@ -703,6 +771,7 @@ function QuestEngine.OnQuestLogUpdate()
             -- with it — a filter that should only mean "don't automate this" was
             -- silently losing the quest instead. A popup we don't act on stays for them.
             if shouldProcess then
+                trackerOpenedAt = GetTime()
                 if popupType == "COMPLETE" then
                     services.SafeCall(ShowQuestComplete, questID)
                 elseif popupType == "OFFER" then
@@ -716,6 +785,36 @@ function QuestEngine.OnQuestLogUpdate()
             end
         end
     end
+end
+
+-- Did another player share the quest in the open window? The game shows the sharer as its giver;
+-- a quest from an item, an area or the tracker has no giver, or the player themself. Either
+-- answer can be a secret value, which can't be tested: then only a group makes it a share.
+local function IsSharedByPlayer()
+    if not (UnitIsPlayer and UnitIsUnit) then return false end
+    local function IsSecret(value) return issecretvalue and issecretvalue(value) or false end
+
+    local isPlayer = UnitIsPlayer("questnpc")
+    if IsSecret(isPlayer) then return IsInGroup() end
+    if not isPlayer then return false end
+    local isMe = UnitIsUnit("questnpc", "player")
+    if not IsSecret(isMe) then return not isMe end
+    local giver, me = UnitGUID("questnpc"), UnitGUID("player")
+    if IsSecret(giver) or IsSecret(me) or not (giver and me) then return IsInGroup() end
+    return giver ~= me
+end
+
+-- Answered when the window opens: the sharer can be out of range by the time it is acted on.
+local sharedOfferID
+function QuestEngine.NoteOffer()
+    sharedOfferID = IsSharedByPlayer() and GetQuestID and GetQuestID() or nil
+end
+
+-- A picked quest's window is up, so the pick is no longer in flight. Any window: a repeatable
+-- hand-in is listed as available and opens its progress page.
+function QuestEngine.NoteWindowOpened()
+    local questID = GetQuestID and GetQuestID()
+    if questID then recentAcceptAttempts[questID] = nil end
 end
 
 function QuestEngine.OnQuestDetail()
@@ -789,6 +888,16 @@ function QuestEngine.OnQuestDetail()
     -- QUEST_REMOVED. (We don't probe the quest count: it includes campaign/world/calling
     -- quests that don't count toward the cap, so it reads false-full, e.g. 40/35 at 32/35.)
     local autoAccept = QuestGetAutoAccept and QuestGetAutoAccept()
+    if not autoAccept and (sharedOfferID == questID or IsSharedByPlayer()) then
+        local config = GetConfig()
+        if not (config and config.Get("quest", "acceptEscort")) then
+            if services.Debug then
+                services.Debug("Quest", string.format("Shared quest left for you: %s (ID: %d)", questTitle, questID))
+            end
+            LeaveForPlayer("quest_detail_shared_off")
+            return
+        end
+    end
     if questLogFull and not autoAccept then
         if services.Debug then services.Debug("Quest", "Skipping accept — quest log full") end
         if safetyEngine then safetyEngine.EndProcessing("quest_log_full") end
@@ -822,6 +931,8 @@ function QuestEngine.OnQuestDetail()
     if questID and questID > 0 then
         recentAcceptAttempts[questID] = GetTime()
     end
+    -- The NPC's next menu can beat QUEST_ACCEPTED here, and its follow-up is still to come then.
+    services.NoteProgress()
 
     JustQuest._lastProcessingTime = GetTime()
 
@@ -1088,10 +1199,17 @@ function QuestEngine.OnQuestAutoComplete(questID)
     
     -- QUEST_AUTOCOMPLETE is a turn-in of an already-accepted quest — gate it on the
     -- completion check (blocklist only), not accept-type policy.
-    if services and services.CanAutomate() and
+    if services and (services.CanAutomate() or services.IsBlockedForNow()) and
        type(questID) == "number" and
        (not safetyEngine or safetyEngine.ShouldCompleteQuest(questID)) then
+        if DialogInUse(services) or services.IsBlockedForNow() then
+            table.insert(pendingAutoComplete, questID)
+            return WaitForDialogEnd(services, POPUP_RECHECK)
+        end
+        trackerOpenedAt = GetTime()
         services.SafeCall(ShowQuestComplete, questID)
+        -- The tracker lists it too; left there, it opened again once the player closed it.
+        services.SafeCall(RemoveAutoQuestPopUp, questID)
     end
 end
 
@@ -1304,9 +1422,6 @@ end
 local FOLLOWUP_WATCH  = 8     -- seconds after the turn-in
 local FOLLOWUP_RADIUS = 20    -- yards between you and the quest's start point
 local FOLLOWUP_CHECK_INTERVAL = 1.5
--- Only once the dialog has stayed closed this long: a re-show between windows is the client
--- reopening on its own, and automation is already on it.
-local FOLLOWUP_SETTLE = 1.0
 local followUp = nil          -- { deadline, mapID, nextRequest }
 
 -- Available quest-line offers whose start point is within reach of where you stand. Map
@@ -1352,7 +1467,9 @@ local function FollowUpTick()
         st.nextRequest = GetTime() + 1.5
     end
 
-    if services.DialogClosedFor() >= FOLLOWUP_SETTLE and not services.IsDialogContinuing() then
+    -- Not between windows: a re-show there is the client reopening on its own, and automation
+    -- is already on it.
+    if not DialogInUse(services) then
         local ok, offers = pcall(NearbyOffers, st.mapID)
         if ok and #offers > 0 then
             -- Only a quest automation would actually take — same filter as everywhere else.
@@ -1395,6 +1512,7 @@ function QuestEngine.Initialize()
                         or (arg2 ~= nil and arg2 == ERR_QUEST_LOG_FULL)
             if isFull and not questLogFull then
                 questLogFull = true
+                JustQuest._lastProgressTime = nil  -- refused: no follow-up to hold the NPC's menu for
                 local services = GetServices()
                 if services then
                     if services.OutputHalt then services.OutputHalt("quest_log_full") end
@@ -1407,6 +1525,8 @@ function QuestEngine.Initialize()
                 questLogFull = false
                 local services = GetServices()
                 if services and services.Debug then services.Debug("Quest", "Quest removed — resuming accepts") end
+                -- The NPC whose quests were passed over may still be open.
+                if services then services.RecheckOpenDialog(true) end
             end
         end
     end)

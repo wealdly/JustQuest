@@ -353,4 +353,144 @@ Test("halt chat says the reason once", function()
     Equal(logged[#logged], "Halt: Multiple significant rewards - manual selection required")
 end)
 
+-- Whole picks through ProcessQuestReward, with JustGear answering per link.
+local function Pick(forever, verdicts, choices, setup)
+    local c = Gear(forever, verdicts and function(link) return verdicts[link] end)
+    c.choices = #choices
+    for i, choice in ipairs(choices) do
+        choice.slot = choice.slot or "INVTYPE_CHEST"
+        choice.class = choice.class or 4
+        choice.ilvl = choice.ilvl or 50
+        c:Add(i, choice)
+    end
+    if setup then setup(c) end
+    c.reward.ProcessQuestReward(true)
+    return c.selected[1], c.halted[#c.halted], c
+end
+local function Up(percent, baseline, reason)
+    return { isUpgrade = true, reason = reason or "class_stats_upgrade", pawnPercentUpgrade = percent, baselineScore = baseline }
+end
+local NO = { isUpgrade = false, reason = "class_stats_not_upgrade" }
+
+Test("white gear is judged by JustGear, not by what it sells for", function()
+    for _, forever in ipairs({ false, true }) do
+        Equal(Pick(forever, { ["item:1"] = Up(3, 5), ["item:2"] = NO },
+            { { quality = 1, price = 10 }, { quality = 1, price = 50 } }), 1)
+    end
+end)
+Test("white gear JustGear leaves to the player is left to the player", function()
+    for _, forever in ipairs({ false, true }) do
+        local picked, halted = Pick(forever, { ["item:1"] = { status = "unknown", reason = "effect not valued" }, ["item:2"] = NO },
+            { { quality = 1, price = 10 }, { quality = 1, price = 50 } })
+        Equal(picked, nil)
+        Equal(halted, "gear_your_call")
+    end
+end)
+Test("white gear without a JustGear opinion, and white shirts, still go by vendor value", function()
+    for _, forever in ipairs({ false, true }) do
+        for _, verdicts in ipairs({ false, {} }) do
+            Equal(Pick(forever, verdicts or nil, { { quality = 1, price = 10, ilvl = 120 }, { quality = 1, price = 50 } }), 2)
+        end
+        Equal(Pick(forever, { ["item:1"] = { status = "unknown" }, ["item:2"] = NO },
+            { { quality = 1, slot = "INVTYPE_BODY", price = 10 }, { quality = 1, price = 50 } }), 2)
+    end
+end)
+Test("white gear never takes the place of a better piece's upgrade", function()
+    for _, forever in ipairs({ false, true }) do
+        -- both for an empty slot, where JustGear's gain has no baseline to tell them apart
+        Equal(Pick(forever, { ["item:1"] = Up(100, 0), ["item:2"] = Up(100, 0) },
+            { { quality = 1, slot = "INVTYPE_HEAD" }, { quality = 2, slot = "INVTYPE_HEAD" } }), 2)
+        Equal(Pick(forever, { ["item:1"] = Up(1.7, 50), ["item:2"] = Up(100, 0) },
+            { { quality = 2 }, { quality = 1, slot = "INVTYPE_CLOAK" } }), 1)
+        Equal(Pick(forever, { ["item:1"] = Up(0.2, 50), ["item:2"] = { status = "unknown" } },
+            { { quality = 2 }, { quality = 1 } }), 1)
+    end
+end)
+Test("gray gear is still only worth what it sells for", function()
+    Equal(Pick(true, nil, { { quality = 0, price = 10 }, { quality = 0, price = 50 } }), 2)
+end)
+Test("retail: a slot nothing compares is no empty-slot upgrade", function()
+    for _, slot in ipairs({ "INVTYPE_BODY", "INVTYPE_TABARD" }) do
+        Equal(Pick(false, { ["item:2"] = NO }, { { quality = 2, slot = slot, price = 10 }, { quality = 2, price = 99 } }), 2)
+    end
+end)
+Test("the client's name for 'not gear' does not make a use effect an upgrade", function()
+    for _, forever in ipairs({ false, true }) do
+        for quality = 1, 2 do
+            local picked, halted = Pick(forever, { ["item:2"] = NO },
+                { { quality = quality, class = 0, slot = "INVTYPE_NON_EQUIP_IGNORE", spell = "Boom", spellID = 9 }, { quality = 2 } })
+            Equal(picked, nil)
+            Equal(halted, "special_reward_choice")
+        end
+    end
+end)
+Test("a valuable BoE this character can't wear still halts", function()
+    local picked, halted = Pick(false, { ["item:2"] = NO },
+        { { quality = 2, ilvl = 150, bindType = 2, usable = false }, { quality = 2 } },
+        function(c) c.env.GetAverageItemLevel = function() return 100, 100 end end)
+    Equal(picked, nil)
+    Equal(halted, "multiple_significant_rewards")
+end)
+Test("retail: an off-hand under a bow is no empty-slot upgrade", function()
+    local c = Gear(false)
+    c.worn[16], c.invType["item:901"] = "item:901", "INVTYPE_RANGED"
+    Equal(c:Compare("item:1", "INVTYPE_HOLDABLE", 500).reason, "offhand_blocked")
+    -- a wand leaves the off-hand free
+    c.invType["item:901"] = "INVTYPE_RANGEDRIGHT"
+    local instant = c.env.C_Item.GetItemInfoInstant
+    c.env.C_Item.GetItemInfoInstant = function(link)
+        local id, a, b, invType = instant(link)
+        return id, a, b, invType, "", 2, 19
+    end
+    Equal(c:Compare("item:1", "INVTYPE_HOLDABLE", 500).reason, "empty_slot")
+end)
+Test("retail item level: a worn piece whose level can't be read is not an empty slot", function()
+    local c = Gear(false)
+    c.worn[6] = "item:903"
+    Equal(c:Compare("item:1", "INVTYPE_WAIST", 95).isUpgrade, false)
+end)
+Test("retail item level: an empty second ring slot is an empty slot", function()
+    local c = Gear(false)
+    c.worn[11], c.ilvl["item:901"] = "item:901", 100
+    Equal(c:Compare("item:1", "INVTYPE_FINGER", 95).reason, "empty_slot")
+    c.worn[12], c.ilvl["item:902"] = "item:902", 98
+    Equal(c:Compare("item:1", "INVTYPE_FINGER", 95).reason, "downgrade")
+end)
+Test("retail item level: filling an empty slot beats a one-level swap", function()
+    Equal(Pick(false, nil, { { quality = 2, ilvl = 101 }, { quality = 2, ilvl = 100, slot = "INVTYPE_WAIST" } }), 2)
+end)
+Test("a valuable BoE is weighed as before when this character can wear one of the choices", function()
+    local average = function(c) c.env.GetAverageItemLevel = function() return 100, 100 end end
+    -- plate upgrade next to a wearable leather BoE
+    Equal(Pick(false, { ["item:1"] = Up(0.2, 50), ["item:2"] = NO },
+        { { quality = 2, subclass = 4 }, { quality = 2, subclass = 2, ilvl = 150, bindType = 2 } }, average), 1)
+    -- the BoE is the only thing they can wear
+    Equal(Pick(false, { ["item:1"] = Up(0.2, 50) },
+        { { quality = 2, ilvl = 150, bindType = 2 }, { quality = 2, usable = false } }, average), 1)
+    Equal(Pick(false, { ["item:1"] = NO },
+        { { quality = 2, ilvl = 150, bindType = 2 }, { quality = 1, class = 7, slot = "", usable = false } }, average), 1)
+end)
+Test("retail item level: unreadable rings or weapons are not free slots", function()
+    local c = Gear(false)
+    c.worn[11], c.worn[12], c.worn[16] = "item:901", "item:902", "item:903"
+    Equal(c:Compare("item:1", "INVTYPE_FINGER", 50).isUpgrade, false)
+    c.env.CanDualWield = function() return false end
+    Equal(c:Compare("item:1", "INVTYPE_WEAPON", 50).isUpgrade, false)
+    c.worn[16] = nil
+    Equal(c:Compare("item:1", "INVTYPE_WEAPON", 50).reason, "empty_slot")
+end)
+Test("a trade good is sold, never weighed against gear that has a claim", function()
+    local GOOD = { quality = 1, class = 7, slot = "", price = 9999, usable = false }
+    local function Beside(forever, verdict, gear)
+        return (Pick(forever, verdict and { ["item:1"] = verdict }, { gear or { quality = 2, price = 10 }, GOOD }))
+    end
+    for _, forever in ipairs({ false, true }) do
+        Equal(Beside(forever, NO), 2)
+        Equal(Beside(forever, Up(0.1, 50)), 1)
+        Equal(Beside(forever, { status = "unknown" }), 1)
+        Equal(Beside(forever, nil, { quality = 0, price = 10 }), 2)
+    end
+    Equal(Beside(true, nil), 1)
+end)
+
 print(count .. " reward engine fix tests passed")

@@ -64,6 +64,7 @@ local function SameNPC(a, b)
     local ok, equal = pcall(rawEq, a, b)
     return (not ok) or equal
 end
+GossipEngine.SameNPC = SameNPC  -- the one place NPC GUIDs are compared
 
 -- Anti-loop cooldown: after a menu is left for manual selection, ignore identical
 -- re-shows (same NPC + same option fingerprint) for this long.
@@ -312,6 +313,7 @@ local function TrySelectSafeOption(option, safetyEngine, services)
     -- player leaving. Re-readable, unlike the consumable flag this replaced.
     state.lastSelectTime = GetTime()
     state.closedSinceSelect = false
+    state.selectedNPC = GetServices().SafeCall(UnitGUID, "npc")  -- compared only through SameNPC
     -- Automation is moving again - any "left for manual" note no longer applies.
     SetFooterNote(nil)
     return true
@@ -423,6 +425,13 @@ local function HandleGossip(snapshot)
                 return true
             end
         end
+    end
+
+    -- Right after a turn-in / accept only the follow-up itself is taken. Not a verdict on this
+    -- menu: everything else in it waits for the hold to end.
+    if snapshot and snapshot.followUpOnly then
+        safetyEngine.EndProcessing("follow_up_hold")
+        return false
     end
 
     -- A menu holding a blacklisted option (teleport/portal/campaign-skip ship by
@@ -570,6 +579,25 @@ local function HandleGossip(snapshot)
     return false
 end
 
+-- Does this menu offer a "(Quest)" option HandleGossip would take right now? After a turn-in that
+-- option IS the follow-up, so waiting for one to be listed only leaves it sitting there.
+-- Not with a whitelisted option on offer: that one goes first, once the hold is over.
+function GossipEngine.HasFollowUpOption(snapshot)
+    local safetyEngine = GetSafetyEngine()
+    if not (safetyEngine and snapshot and snapshot.options) then return false end
+    if C_GossipInfo.ForceGossip and C_GossipInfo.ForceGossip() then return false end
+    local found = false
+    for _, option in ipairs(snapshot.options) do
+        if safetyEngine.OptionIsAvailable(option)
+           and not safetyEngine.WasSelected(option.gossipOptionID or option.orderIndex)
+           and not safetyEngine.IsBlacklisted(option) then
+            if safetyEngine.IsWhitelisted(option) then return false end
+            found = found or IsQuestOption(option)
+        end
+    end
+    return found
+end
+
 -- The other dead end: the walk stepped onto a terminal flavor page (text, no options,
 -- no quests). That path never reaches HandleGossip - DispatchContent bails on "no
 -- actionable content" and (fast mode) closes the page - so Services reports it here.
@@ -709,6 +737,20 @@ function GossipEngine.OnTargetChanged()
     -- already taken (the loop the repeat guard exists to prevent).
     if services and services.IsInteractionFrameOpen()
        and SameNPC(services.SafeCall(UnitGUID, "npc"), state.expectedGUID) then
+        return
+    end
+
+    -- A dialog is open but no menu pass has noted its NPC (it only has quests, or its quest
+    -- window is up). The step waiting to answer that dialog stays: cancelling it left the quest
+    -- window sitting there whenever a mob died or the player tabbed at the wrong moment. The
+    -- loop guards clear as for any target change, unless this is still the NPC an option was
+    -- last taken from - there they are what stops a menu that keeps coming back.
+    if services and services.IsInteractionFrameOpen() and not state.expectedGUID then
+        if not (state.selectedNPC and SameNPC(services.SafeCall(UnitGUID, "npc"), state.selectedNPC)) then
+            state.automationHalted = false
+            state.concludedNPC = nil
+            ResetLoopGuards()
+        end
         return
     end
 

@@ -599,7 +599,8 @@ local function CreateQuestOptions()
                     acceptEscort = {
                         type = "toggle",
                         name = "Accept Shared Group Quests",
-                        desc = "Accept escort and group quests a party member starts and shares with you. "
+                        desc = "Accept quests other group members share with you, and escort quests they start. "
+                            .. "When off, these are left for you to answer. "
                             .. "The other quest settings and your blocked list still apply.",
                         width = "full",
                         order = 1,

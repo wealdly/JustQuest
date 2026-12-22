@@ -23,7 +23,7 @@ local processingReward = false
 -- the budget in a burst and halted a reward that was about to be ready.
 local rewardWaitStart = nil
 local REWARD_WAIT_MAX = 1.0
-local REWARD_RETRY_DELAY = 0.25
+local REWARD_RETRY_DELAY = 0.1
 
 -- ============================================================
 -- Item Data Readiness
@@ -149,7 +149,7 @@ function RewardEngine.ProcessQuestReward(fresh)
             end
             processingReward = false  -- Allow re-entry on retry/QUEST_ITEM_UPDATE
             if services.ScheduleOnce then
-                services.ScheduleOnce("reward_data_retry", REWARD_RETRY_DELAY, function()
+                local function Retry()
                     -- The panel closed while we waited (picked by hand, walked away): nothing
                     -- left to choose, so release the chain instead of choosing blind.
                     if not (QuestFrameRewardPanel and QuestFrameRewardPanel:IsShown()) then
@@ -158,8 +158,25 @@ function RewardEngine.ProcessQuestReward(fresh)
                         if s then s.EndProcessing("reward_panel_closed") end
                         return
                     end
+                    -- The player picked a reward by hand meanwhile: the hand-in is theirs.
+                    local info = _G.QuestInfoFrame
+                    if info and (info.itemChoice or 0) > 0 then
+                        rewardWaitStart = nil
+                        local s = GetSafetyEngine()
+                        if s then s.EndProcessing("reward_picked_by_hand") end
+                        return
+                    end
+                    -- An unrelated popup (a party invite) came up meanwhile: wait it out, as for
+                    -- any other quest window.
+                    if services.IsBlockedForNow() then
+                        JustQuest._lastProcessingTime = GetTime()
+                        services.RestoreAutomationFrames()  -- fast mode: not hidden for as long as it is up
+                        services.ScheduleOnce("reward_data_retry", REWARD_RETRY_DELAY, Retry)
+                        return
+                    end
                     RewardEngine.ProcessQuestReward()
-                end)
+                end
+                services.ScheduleOnce("reward_data_retry", REWARD_RETRY_DELAY, Retry)
             end
             return
         end
@@ -316,6 +333,7 @@ function RewardEngine.AllRewardsTrivial(numChoices)
     -- Trivial = all choices are low-quality non-equippable items with no special value.
     -- Currency choices and any equippable gear (even uncommon/green) always go through
     -- smart analysis: green gear can be a real upgrade in current-content leveling.
+    local gameData = GetGameData()
     local checkedCount = 0
     for i = 1, numChoices do
         local lootType = GetQuestItemInfoLootType and GetQuestItemInfoLootType("choice", i) or 0
@@ -326,7 +344,7 @@ function RewardEngine.AllRewardsTrivial(numChoices)
             local _, _, quality, _, _, _, _, _, equipSlot = GetItemInfo(itemLink)
             if quality then
                 checkedCount = checkedCount + 1
-                if equipSlot and equipSlot ~= "" then
+                if gameData and gameData.IsGearSlot(equipSlot) then
                     return false  -- any equippable gear warrants smart analysis
                 end
                 if quality >= 3 then
@@ -368,6 +386,12 @@ function RewardEngine.HaltForManualSelection(reason, detail)
 
     local services = GetServices()
     local safetyEngine = GetSafetyEngine()
+    -- Left for the player, not waiting on the server: coming back to this NPC must not hold the
+    -- menu for an answer that is not coming.
+    local questEngine = JustQuest.Core.GetModule("QuestEngine")
+    if questEngine and questEngine.NoteHandInLeft then
+        questEngine.NoteHandInLeft(GetQuestID and GetQuestID())
+    end
     
     if services then
         services.Debug("Rewards", "HALT: " .. tostring(reason))
@@ -441,12 +465,17 @@ function RewardEngine.AnalyzeRewardChoices(numChoices)
                     choice.isCollectibleKnown = gameData.IsCollectibleKnown and gameData.IsCollectibleKnown(choice)
                 end
 
-                -- Lazy equipment comparison: only for Uncommon+ items
-                if choice.isEquippable and choice.quality and choice.quality >= 2 then
+                -- Gray gear is only worth what it sells for. White gear is compared where there
+                -- is a slot to compare it with (not a shirt or a bag).
+                local quality = choice.quality or 0
+                if choice.isEquippable and (quality >= 2
+                   or quality == 1 and JustQuest.Constants.EQUIPMENT_SLOTS[choice.equipSlot]) then
                     choice.upgradeInfo = RewardEngine.CompareWithEquipped(choice)
                 end
 
                 choice.canUse = gameData.CanPlayerUseItem(itemLink)
+                -- Nothing to "use" on a trade good, but it sells like anything else.
+                choice.isTradeGood = choice.classID == JustQuest.Constants.ITEM_CLASS.TRADEGOODS
                 choice.manualReviewReason = gameData.RewardReviewReason(itemLink)
                 choice.isSignificant = gameData.IsSignificantReward and gameData.IsSignificantReward(i) or false
                 choice.index = i
@@ -504,6 +533,10 @@ function RewardEngine.CompareWithEquipped(rewardInfo)
     end
 
     local verdict = rewardInfo.itemLink and JustGearVerdict(rewardInfo.itemLink)
+    -- White gear JustGear has no opinion on stays with the vendor-value pick on both clients.
+    if not verdict and rewardInfo.quality == 1 then
+        return { isUpgrade = false, reason = "not_scored", rewardLevel = rewardLevel }
+    end
     -- WoW Forever gear is never ranked by item level, which says little about its stats there,
     -- so without a score the choice is left to the player.
     if forever and not verdict then
@@ -523,9 +556,18 @@ function RewardEngine.CompareWithEquipped(rewardInfo)
         }
     end
 
+    -- Shirts, tabards and bags: no worn item level to hold them against, which is not the same
+    -- as an empty slot.
+    if not JustQuest.Constants.EQUIPMENT_SLOTS[rewardInfo.equipSlot] then
+        return { isUpgrade = false, reason = "slot_not_compared", rewardLevel = rewardLevel }
+    end
+
     -- ilvl fallback: slot-specific comparison using GetDetailedItemLevelInfo on both sides.
     local currentLevel = gameData.GetCurrentEquippedLevel(rewardInfo.equipSlot)
 
+    if currentLevel == 0 and not gameData.HasFreeSlot(rewardInfo.equipSlot) then
+        return { isUpgrade = false, reason = "equipped_level_unknown", rewardLevel = rewardLevel }
+    end
     if currentLevel == 0 then
         return {
             isUpgrade = true,
@@ -622,20 +664,27 @@ function RewardEngine.SelectSmartChoice(choices)
             return nil
         end
     end
+    -- A valuable BoE this character can't wear is worth selling or mailing, so it counts before
+    -- anything is narrowed down to what they can wear.
+    local significantChoices = {}
+    for _, choice in ipairs(choices) do
+        if choice.isSignificant and choice.canUse == false then table.insert(significantChoices, choice) end
+    end
+    local cannotWearValuable = #significantChoices > 0
     -- Class-appropriate armor first: a plate class never auto-picks the cloth/
     -- leather/mail version of a reward when plate is offered and usable.
     if not JustQuest.Constants.IS_FOREVER then choices = PreferHighestArmorType(choices) end
 
     local usableChoices = {}
-    local significantChoices = {}
     local unknownCollectibles = {}
     local upgrades = {}
-    local unknownGear
+    local tradeGoods = {}
+    local unknownGear, unknownWhiteGear
     
     for i, choice in ipairs(choices) do
         if choice and choice.canUse ~= false then
             table.insert(usableChoices, choice)
-            
+
             if choice.isSignificant then
                 table.insert(significantChoices, choice)
             end
@@ -649,15 +698,38 @@ function RewardEngine.SelectSmartChoice(choices)
             if choice.upgradeInfo and choice.upgradeInfo.isUpgrade then
                 table.insert(upgrades, choice)
             end
-            if choice.upgradeInfo and choice.upgradeInfo.status == "unknown" and not unknownGear then
-                unknownGear = choice.upgradeInfo
+            if choice.upgradeInfo and choice.upgradeInfo.status == "unknown" then
+                if choice.quality == 1 then
+                    unknownWhiteGear = unknownWhiteGear or choice.upgradeInfo
+                else
+                    unknownGear = unknownGear or choice.upgradeInfo
+                end
             end
+        elseif choice and choice.isTradeGood then
+            table.insert(tradeGoods, choice)
         end
     end
     
+    -- White gear counts when nothing better does. For an empty slot JustGear's gain has no
+    -- baseline, so a white piece there would tie with or outrank a far better green one.
+    local betterUpgrades = {}
+    for _, choice in ipairs(upgrades) do
+        if (choice.quality or 0) >= 2 then betterUpgrades[#betterUpgrades + 1] = choice end
+    end
+    if #betterUpgrades > 0 then
+        upgrades = betterUpgrades
+    else
+        unknownGear = unknownGear or unknownWhiteGear
+    end
+
     local services = GetServices()
     
-    if #usableChoices == 1 then
+    -- The only usable choice wins outright, unless it is no upgrade and something else sells.
+    local only = #usableChoices == 1 and usableChoices[1]
+    local info = only and only.upgradeInfo
+    local sellInstead = only and #tradeGoods > 0 and not (only.isCollectible or only.isSignificant)
+        and not (info and (info.isUpgrade or info.status == "unknown"))
+    if only and not cannotWearValuable and not sellInstead then
         services.Debug("Rewards", "Single usable choice: " .. usableChoices[1].name)
         return usableChoices[1].index
     end
@@ -695,7 +767,9 @@ function RewardEngine.SelectSmartChoice(choices)
             -- leave it nil, so with a 0 buffer every equal-ilvl "upgrade" scored 0 and
             -- ties were broken by list order. Fall back to the reward's own item level
             -- so a real comparison decides.
-            return (info.difference or 0) * 0.001 + (info.rewardLevel or 0) * 0.000001
+            -- A free slot gains the whole item.
+            local difference = info.difference or (info.reason == "empty_slot" and info.rewardLevel) or 0
+            return difference * 0.001 + (info.rewardLevel or 0) * 0.000001
         end
 
         local bestUpgrade = upgrades[1]
@@ -716,6 +790,9 @@ function RewardEngine.SelectSmartChoice(choices)
     -- PRIORITY 4: Vendor value fallback
     -- If all choices failed usability check (currency tokens, crests), compare all choices.
     local candidates = #usableChoices > 0 and usableChoices or choices
+    if #usableChoices > 0 then
+        for _, choice in ipairs(tradeGoods) do table.insert(usableChoices, choice) end
+    end
     if #usableChoices == 0 then
         services.Debug("Rewards", "No usable choices (currency tokens/crests?) - falling back to all choices by vendor value")
     end

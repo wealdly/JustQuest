@@ -82,6 +82,7 @@ JustQuest.Constants.ITEM_CLASS = {
 -- Weapon subclasses worth singling out. A fishing pole is a main-hand weapon as far as the
 -- equip location is concerned, so nothing else distinguishes it from gear.
 JustQuest.Constants.WEAPON_SUBCLASS = {
+    WAND         = 19,
     GENERIC      = 14,  -- "Miscellaneous": Mining Pick, Skinning Knife, Blacksmith Hammer, Arclight Spanner
     FISHING_POLE = 20,
 }
@@ -115,10 +116,10 @@ JustQuest.Constants.TIMING = {
     -- Event-driven dispatch (scaled). GOSSIP_SHOW / GOSSIP_OPTIONS_REFRESHED /
     -- QUEST_GREETING mean the server has ALREADY delivered the menu, so there is no
     -- round-trip left to wait for — this only has to clear the same-frame event storm
-    -- and let coalescing settle. The post-action pumps below are a different problem and
+    -- and let coalescing settle: a frame or so, since every pick waits it out in full. The post-action pumps below are a different problem and
     -- keep their longer delay. Anything still not ready is covered by the backoff poll
     -- in Services (DispatchTick), which retries to RE_PUMP_TOTAL_TIME.
-    GOSSIP_EVENT_DISPATCH = 0.05,
+    GOSSIP_EVENT_DISPATCH = 0.02,
 
     -- Step delays (halved in Fast Mode, see Services.GetTiming)
     SERVER_SYNC_DELAY = 0.15,
@@ -139,6 +140,9 @@ JustQuest.Constants.TIMING = {
     QUEST_PROCESSING_TIMEOUT = 3.0,
     AUTO_RECOVERY_TIMEOUT = 1.5,
     REINTERACT_QUEST_WINDOW = 0.5,
+    -- How long a menu whose option was just taken is left alone while its reply is on the way
+    -- (not scaled). Only the server opening or refreshing a menu ends it sooner.
+    MENU_REPLY_WAIT = 2.0,
     
     -- Container housekeeping (not scaled, except the throttle: halved in Fast Mode)
     CONTAINER_THROTTLE = 0.5,

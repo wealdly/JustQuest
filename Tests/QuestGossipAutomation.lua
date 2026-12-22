@@ -476,6 +476,64 @@ Test("eligible shared quest confirmation still accepts", function()
     c.quest.OnQuestAcceptConfirm("Party member", "Eligible quest", c.id)
     Equal(c.calls.confirm, 1)
 end)
+-- A quest a group member shares opens the ordinary quest window, with that player as its giver.
+local SECRET = {}
+local function Offered(giver, setting, options)
+    local c = Context()
+    options = options or {}
+    c.config.quest.acceptEscort = setting
+    c.env.issecretvalue = function(value) return value == SECRET end
+    c.env.IsInGroup = function() return options.grouped ~= false end
+    c.env.UnitIsPlayer = function(unit)
+        assert(unit == "questnpc", "asked about the quest window's giver")
+        if giver == "secret" then return SECRET end
+        return giver == "member" or giver == "me" or giver == "someone"
+    end
+    c.env.UnitIsUnit = function()
+        if giver == "someone" or options.hidden then return SECRET end
+        return giver == "me"
+    end
+    c.env.UnitGUID = function(unit)
+        if unit == "player" then return "Player-1" end
+        if giver == "someone" then return SECRET end
+        return giver == "me" and "Player-1" or giver == "member" and "Player-2" or "npc-1"
+    end
+    if options.autoAccept then
+        c.env.QuestGetAutoAccept = function() return true end
+        c.env.CloseQuest = function() c.closed = true end
+    end
+    if options.blocked then c.blocked[c.id] = true end
+    c.quest.OnQuestDetail()
+    Equal(c.safety.IsBusy(), false)
+    return c.calls.accept, c
+end
+Test("a quest a group member shares follows Accept Shared Group Quests", function()
+    Equal(Offered("member", false), 0)
+    Equal(Offered("member", nil), 0)
+    Equal(Offered("member", true), 1)
+    Equal(Offered("member", true, { blocked = true }), 0)
+end)
+Test("quests from NPCs, items and areas do not depend on the shared quest setting", function()
+    Equal(Offered("npc", false), 1)      -- also what a missing giver reads as
+    Equal(Offered("me", false), 1)
+end)
+Test("a giver the client won't identify is only taken for a share in a group", function()
+    for _, giver in ipairs({ "secret", "someone" }) do
+        Equal(Offered(giver, false), 0)
+        Equal(Offered(giver, false, { grouped = false }), 1)
+        Equal(Offered(giver, true), 1)
+    end
+end)
+Test("your own quest is told from a share by GUID when units can't be compared", function()
+    Equal(Offered("me", false, { hidden = true }), 1)
+    Equal(Offered("member", false, { hidden = true }), 0)
+    Equal(Offered("member", false, { hidden = true, grouped = false }), 0)
+end)
+Test("a shared quest already accepted by the game only has its window closed", function()
+    local accepted, c = Offered("member", false, { autoAccept = true })
+    Equal(accepted, 0)
+    Equal(c.closed, true)
+end)
 Test("same-count gossip identities and statuses change the content fingerprint", function()
     local c = Context()
     c.options = { { gossipOptionID = 10, status = 0, name = "Test" } }

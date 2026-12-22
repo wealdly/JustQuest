@@ -33,7 +33,7 @@ JustQuest is designed to be safe by default - it won't blindly click through eve
 - **Colored/warning text** - Halts on options with red/orange text (gold costs, teleports, consequences)
 - **Blacklisted content** - Built-in database of known dangerous NPCs, quests, and gossip options
 - **PvP quests** - Skipped unless explicitly enabled
-- **Quests shared by other players** - Left for you to accept unless explicitly enabled
+- **Quests shared by other players** - Left for you to accept unless you turn on Accept Shared Group Quests
 - **Story/branching choices** - Multiple colored options require manual selection
 - **ForceGossip NPCs** - Menus the server marks "show the player" are never auto-advanced (whitelisted options are the deliberate exception)
 - **Reward and event options** - Dialog options that grant items, cast a spell, or play a cinematic are left for you

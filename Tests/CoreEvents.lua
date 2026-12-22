@@ -79,8 +79,8 @@ do
     Equal(c.finished, 1, "QuestEngine told the quest window closed")
 end
 
--- QUEST_ACCEPTED ends JustQuest's step only for the quest it is accepting. A bonus objective
--- picked up mid-conversation must not drop BUSY or reset the gossip chain under it.
+-- QUEST_ACCEPTED never ends a step: the accept already did, and the next quest's pick can be
+-- running by the time it lands. Only the quest being accepted resets the gossip chain.
 do
     local c = Context()
     c.accepting = 100
@@ -88,7 +88,7 @@ do
     Equal(#c.states, 0, "unrelated accept changed state")
     Equal(c.chainResets, 0, "unrelated accept reset the chain")
     c:Fire("QUEST_ACCEPTED", 100)
-    Equal(c.states[1], "IDLE", "own accept ends the step")
+    Equal(#c.states, 0, "own accept changed state")
     Equal(c.chainResets, 1, "own accept resets the chain")
 end
 

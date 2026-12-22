@@ -1,0 +1,1184 @@
+-- Run in Lua 5.1: loadfile(thisFile)(justQuestRoot).
+-- Steps that used to be lost: the real event bus, dispatcher and engines on a fake clock, with
+-- something getting in the way (target change, popup, slow server) at the wrong moment.
+local root = ...
+assert(root, "Pass the JustQuest addon root")
+
+local failures = {}
+local function Check(label, actual, expected)
+    if actual ~= expected then
+        failures[#failures + 1] = label .. ": expected " .. tostring(expected) .. ", got " .. tostring(actual)
+    end
+end
+
+local QUEST_FLAG = 1
+
+local function World()
+    local w = {
+        now = 100, npc = "npc-A", questID = 0, active = {}, available = {}, options = {}, timers = {},
+        greetActive = {}, greetAvailable = {}, popups = {}, inLog = {},
+        did = { select = {}, option = {}, accept = 0, complete = 0, reward = 0, offer = {}, turnin = {} },
+    }
+    local e = setmetatable({}, { __index = _G })
+    e._G = e
+    e.wipe = function(t) for k in pairs(t) do t[k] = nil end return t end
+    e.tinsert = table.insert
+    e.bit = { band = function(a, b) return (a % (b * 2) >= b) and b or 0 end }
+    e.GetTime = function() return w.now end
+    e.SlashCmdList, e.StaticPopupDialogs = {}, {}
+    e.GetRealZoneText = function() return "Zone" end
+    local handlers = {}
+    e.CreateFrame = function()
+        local f = { events = {} }
+        function f:RegisterEvent(event) self.events[event] = true end
+        function f:UnregisterEvent(event) self.events[event] = nil end
+        function f:UnregisterAllEvents() self.events = {} end
+        function f:SetScript(_, fn) self.fn = fn end
+        handlers[#handlers + 1] = f
+        return f
+    end
+    function w:Fire(event, ...)
+        for _, f in ipairs(handlers) do
+            if f.fn and f.events[event] then f.fn(f, event, ...) end
+        end
+    end
+    local function Frame()
+        local f = { shown = false, hooks = {}, alpha = 1 }
+        function f:IsShown() return self.shown end
+        f.IsVisible = f.IsShown
+        function f:SetAlpha(a) self.alpha = a end
+        function f:HookScript(name, fn) self.hooks[name] = fn end
+        function f:Show() if not self.shown then self.shown = true if self.hooks.OnShow then self.hooks.OnShow(self) end end end
+        function f:Hide() if self.shown then self.shown = false if self.hooks.OnHide then self.hooks.OnHide(self) end end end
+        return f
+    end
+    for _, name in ipairs({ "QuestFrame", "GossipFrame", "QuestFrameGreetingPanel", "QuestFrameDetailPanel",
+                            "QuestFrameProgressPanel", "QuestFrameRewardPanel", "StaticPopup1" }) do
+        e[name] = Frame()
+    end
+    w.e = e
+    e.IsShiftKeyDown = function() return w.shift == true end
+    e.IsControlKeyDown = function() return false end
+    e.IsAltKeyDown = function() return false end
+    e.UnitIsDeadOrGhost = function() return false end
+    e.UnitGUID = function() return w.npc end
+    e.IsInInstance = function() return false end
+    e.IsInGroup = function() return true end
+    e.InCombatLockdown = function() return false end
+    e.GetQuestID = function() return w.questID end
+    e.GetTitleText = function() return "Test quest" end
+    e.IsQuestCompletable = function() return true end
+    e.GetNumQuestItems = function() return 0 end
+    e.GetNumQuestCurrencies = function() return w.currencies or 0 end
+    e.AcceptQuest = function() w.did.accept = w.did.accept + 1 end
+    e.CompleteQuest = function() w.did.complete = w.did.complete + 1 end
+    e.CloseQuest = function() end
+    e.StaticPopup_Show = function(which, _, _, data) w.popupWhich, w.popupData = which, data e.StaticPopup1:Show() return {} end
+    e.StaticPopup_Hide = function() end
+    e.hooksecurefunc = function(where, name, fn)
+        if type(where) == "string" then where, name, fn = e, where, name end
+        local original = where[name]
+        where[name] = function(...)
+            local result = original(...)
+            fn(...)
+            return result
+        end
+    end
+    e.StaticPopup_Visible = function(which) return e.StaticPopup1:IsShown() and w.popupWhich == which or nil end
+    e.GetNumActiveQuests = function() return #w.greetActive end
+    e.GetNumAvailableQuests = function() return #w.greetAvailable end
+    e.GetActiveTitle = function(i) return w.greetActive[i].title, w.greetActive[i].isComplete end
+    e.GetActiveQuestID = function(i) return w.greetActive[i].questID end
+    e.GetAvailableTitle = function(i) return w.greetAvailable[i].title end
+    e.GetAvailableQuestInfo = function(i) return false, 0, false, false, w.greetAvailable[i].questID end
+    e.SelectActiveQuest = function(i) table.insert(w.did.select, w.greetActive[i].questID) end
+    e.SelectAvailableQuest = function(i) table.insert(w.did.select, w.greetAvailable[i].questID) end
+    e.GetNumAutoQuestPopUps = function() return #w.popups end
+    e.GetAutoQuestPopUp = function(i) return w.popups[i][1], w.popups[i][2] end
+    e.RemoveAutoQuestPopUp = function(id)
+        for i = #w.popups, 1, -1 do if w.popups[i][1] == id then table.remove(w.popups, i) end end
+    end
+    e.ShowQuestOffer = function(id) table.insert(w.did.offer, id) end
+    e.ShowQuestComplete = function(id) table.insert(w.did.turnin, id) end
+    e.ERR_QUEST_LOG_FULL = "Quest log full"
+    e.C_QuestLog = {
+        IsOnQuest = function(id) return w.inLog[id] == true end,
+        IsQuestFlaggedCompleted = function() return false end,
+        IsRepeatableQuest = function() return false end,
+        IsComplete = function() return true end,
+    }
+    e.C_GossipInfo = {
+        GetActiveQuests = function() return w.active end,
+        GetAvailableQuests = function() return w.available end,
+        GetOptions = function() return w.options end,
+        ForceGossip = function() return w.force == true end,
+        SelectActiveQuest = function(id) table.insert(w.did.select, id) end,
+        SelectAvailableQuest = function(id) table.insert(w.did.select, id) end,
+        SelectOption = function(id) table.insert(w.did.option, id) end,
+        SelectOptionByIndex = function() if w.inClick then w.inClick() end end,
+        CloseGossip = function() end,
+    }
+    e.Enum = {
+        QuestFrequency = { Default = 0, Daily = 1 },
+        GossipOptionStatus = { Available = 0, Unavailable = 1, Locked = 2, AlreadyComplete = 3 },
+        GossipOptionRecFlags = { QuestLabelPrepend = QUEST_FLAG, PlayMovieLabelPrepend = 4 },
+    }
+    e.LibStub = function()
+        return {
+            ScheduleTimer = function(_, fn, delay)
+                local t = { fn = fn, at = w.now + delay }
+                table.insert(w.timers, t)
+                return t
+            end,
+            ScheduleRepeatingTimer = function(_, fn, every)
+                local t = { fn = fn, at = w.now + every, every = every }
+                table.insert(w.timers, t)
+                return t
+            end,
+            CancelTimer = function(_, t) t.done = true end,
+        }
+    end
+    local ns = { _stats = {} }
+    w.ns = ns
+    local function Load(path)
+        local chunk = assert(loadfile(root .. "\\" .. path))
+        setfenv(chunk, e)
+        return chunk("JustQuest", ns)
+    end
+    w.Load = Load
+    Load("Core\\Constants.lua")
+    Load("Core\\Core.lua")
+    local config = {}
+    for group, values in pairs(ns.Constants.DEFAULTS.profile) do
+        if type(values) == "table" then
+            config[group] = {}
+            for key, value in pairs(values) do config[group][key] = value end
+        else
+            config[group] = values
+        end
+    end
+    w.config = config
+    ns.Core.RegisterModule("Config", {
+        Get = function(group, key) if group then return config[group][key] end return config[key] end,
+        GetCurrencyQuestWhitelist = function() return {} end,
+        GetGossipBlacklist = function() return ns.Constants.GOSSIP_BLACKLIST_DEFAULTS end,
+    })
+    Load("Database\\BlockedContent.lua")
+    w.services = Load("Services\\Services.lua")
+    ns.Core.RegisterModule("GameData", { GetQuestType = function() return "normal" end })
+    w.safety = Load("Engines\\SafetyEngine.lua")
+    ns.Core.RegisterModule("RewardEngine", {
+        ProcessQuestReward = function()
+            w.did.reward = w.did.reward + 1
+            w.safety.EndProcessing("manual_reward_selection")
+        end,
+    })
+    w.quest = Load("Engines\\QuestEngine.lua")
+    w.gossip = Load("Engines\\GossipEngine.lua")
+    ns.Core.Initialize()
+    w.services.SetupFastModeHooks()
+    w.services.OutputHalt = function() end
+    w.services.Debug = function(module, text)
+        if module == "Timer" or tostring(text):find("failed:", 1, true) then
+            failures[#failures + 1] = "error inside a handler: " .. tostring(text)
+        end
+    end
+
+    function w:Wait(seconds)
+        local target = self.now + seconds
+        while true do
+            local nextT
+            for _, t in ipairs(self.timers) do
+                if not t.done and t.at <= target and (not nextT or t.at < nextT.at) then nextT = t end
+            end
+            if not nextT then break end
+            self.now = math.max(self.now, nextT.at)
+            if nextT.every then nextT.at = nextT.at + nextT.every else nextT.done = true end
+            nextT.fn()
+        end
+        self.now = target
+    end
+    function w:Menu(menu)
+        self.active, self.available, self.options = menu.active or {}, menu.available or {}, menu.options or {}
+        e.GossipFrame:Show()
+        self:Fire("GOSSIP_SHOW")
+    end
+    function w:CloseMenu(continuing)
+        e.GossipFrame:Hide()
+        self:Fire("GOSSIP_CLOSED", continuing == true)
+    end
+    function w:Panel(event, id)
+        self.questID = id
+        for _, panel in ipairs({ "Detail", "Progress", "Reward" }) do e["QuestFrame" .. panel .. "Panel"]:Hide() end
+        e[({ QUEST_DETAIL = "QuestFrameDetailPanel", QUEST_PROGRESS = "QuestFrameProgressPanel",
+             QUEST_COMPLETE = "QuestFrameRewardPanel" })[event]]:Show()
+        e.QuestFrame:Show()
+        self:Fire(event)
+    end
+    function w:ClosePanel()
+        for _, panel in ipairs({ "Detail", "Progress", "Reward", "Greeting" }) do e["QuestFrame" .. panel .. "Panel"]:Hide() end
+        e.QuestFrame:Hide()
+        self:Fire("QUEST_FINISHED")
+    end
+    function w:TurnedIn(id) self:Fire("QUEST_TURNED_IN", id, 0, 0) end
+    function w:Greeting() e.QuestFrame:Show() e.QuestFrameGreetingPanel:Show() self:Fire("QUEST_GREETING") end
+    function w:Popup(which, data) e.StaticPopup_Show(which, nil, nil, data) end
+    function w:ClosePopup() e.StaticPopup1:Hide() end
+    return w
+end
+
+local function Available(id) return { questID = id, title = "Quest " .. id, frequency = 0 } end
+local function Active(id, complete) return { questID = id, title = "Quest " .. id, isComplete = complete } end
+local function QuestOption(id) return { gossipOptionID = id, orderIndex = 0, name = "Next step", flags = QUEST_FLAG, status = 0, icon = 132053 } end
+local function Vendor(id) return { gossipOptionID = id, orderIndex = 1, name = "Browse goods", flags = 0, status = 0, icon = 132060 } end
+
+-- ---------------------------------------------------------------- target changes
+do  -- a mob dies while the quest window waits out the step pace
+    for _, case in ipairs({ { "QUEST_DETAIL", "accept" }, { "QUEST_PROGRESS", "complete" }, { "QUEST_COMPLETE", "reward" } }) do
+        local w = World()
+        w:Menu({ available = { Available(1) } })
+        w:Wait(0.1)
+        Check("quest selected", w.did.select[1], 1)
+        w:CloseMenu(true)
+        w:Panel(case[1], 1)
+        w:Fire("PLAYER_TARGET_CHANGED")
+        w:Wait(1)
+        Check(case[1] .. " still answered after a target change", w.did[case[2]], 1)
+    end
+end
+do  -- ...or while the menu itself is about to be read
+    local w = World()
+    w:Menu({ available = { Available(1) } })
+    w:Fire("PLAYER_TARGET_CHANGED")
+    w:Wait(1)
+    Check("menu still answered after a target change", w.did.select[1], 1)
+end
+do  -- walking away (nothing open) still drops everything pending
+    local w = World()
+    w:Menu({ available = { Available(1) } })
+    w.e.GossipFrame:Hide()
+    w:Fire("PLAYER_TARGET_CHANGED")
+    Check("target change with nothing open cancels the pass", w.services.IsScheduled("content_repump"), false)
+end
+do  -- the follow-up arrives late, and the target changed before the menu came back
+    local w = World()
+    w:Panel("QUEST_COMPLETE", 1)
+    w:Wait(0.5)
+    w:TurnedIn(1)
+    w:ClosePanel()
+    w:Wait(0.1)
+    w:Fire("PLAYER_TARGET_CHANGED")
+    w:Wait(0.3)
+    w:Menu({})
+    w:Wait(6)
+    w.available = { Available(2) }
+    w:Wait(1)
+    Check("slow follow-up taken after a target change", w.did.select[1], 2)
+end
+
+-- ---------------------------------------------------------------- popups and service windows
+for _, case in ipairs({ { "QUEST_DETAIL", "accept" }, { "QUEST_PROGRESS", "complete" }, { "QUEST_COMPLETE", "reward" } }) do
+    local event, did = case[1], case[2]
+    local w = World()
+    w:Popup("PARTY_INVITE")
+    w:Panel(event, 1)
+    w:Wait(5)
+    Check(event .. " waits while a popup is up", w.did[did], 0)
+    w:ClosePopup()
+    w:Wait(1)
+    Check(event .. " answered once the popup closes", w.did[did], 1)
+
+    w = World()   -- the popup lands during the step pace instead
+    w.services.NoteStep()
+    w:Panel(event, 1)
+    w:Popup("PARTY_INVITE")
+    w:Wait(2)
+    w:ClosePopup()
+    w:Wait(1)
+    Check(event .. " answered when the popup came during the pace", w.did[did], 1)
+
+    w = World()   -- another quest took the window over: this one's retry is void
+    w:Popup("PARTY_INVITE")
+    w:Panel(event, 1)
+    w:Wait(1)
+    w.questID = 2
+    w:ClosePopup()
+    w:Wait(1)
+    Check(event .. " retry dropped when the window shows another quest", w.did[did], 0)
+
+    w = World()   -- a modifier takes over, popup or not
+    w:Popup("PARTY_INVITE")
+    w:Panel(event, 1)
+    w:Wait(1)
+    w.shift = true
+    w:Fire("MODIFIER_STATE_CHANGED", "LSHIFT", 1)
+    w:ClosePopup()
+    w:Wait(0.1)
+    w.shift = false
+    w:Fire("MODIFIER_STATE_CHANGED", "LSHIFT", 0)
+    w:Wait(2)
+    Check(event .. " retry cancelled by a modifier", w.did[did], 0)
+
+    for _, confirm in ipairs({ "CONFIRM_COMPLETE_EXPENSIVE_QUEST", "CONFIRM_ACCEPT_PVP_QUEST" }) do
+        w = World()   -- the game's own question about this quest: the player's answer stands
+        w:Popup("PARTY_INVITE")
+        w:Panel(event, 1)
+        w:Wait(1)
+        w:Popup(confirm)
+        w:Wait(1)
+        w:ClosePopup()
+        w:Wait(2)
+        Check(event .. " left alone after " .. confirm, w.did[did], 0)
+    end
+end
+do  -- a menu under a popup for longer than the poll
+    local w = World()
+    w:Popup("PARTY_INVITE")
+    w:Menu({ available = { Available(1) } })
+    w:Wait(8)
+    Check("menu waits while a popup is up", #w.did.select, 0)
+    w:ClosePopup()
+    w:Wait(1)
+    Check("menu answered once a long popup closes", w.did.select[1], 1)
+end
+for _, which in ipairs({ "GOSSIP_CONFIRM", "GOSSIP_ENTER_CODE" }) do   -- declining it is an answer
+    local w = World()
+    w:Menu({ options = { QuestOption(10) } })
+    w:Wait(0.1)
+    w:Popup(which)
+    w.options = { QuestOption(11) }
+    w:Fire("GOSSIP_OPTIONS_REFRESHED")
+    w:Wait(8)
+    w:ClosePopup()
+    w:Wait(2)
+    Check(which .. " declined does not resume the walk", #w.did.option, 1)
+end
+
+-- ---------------------------------------------------------------- the hold after a turn-in
+do
+    local w = World()
+    w:Panel("QUEST_COMPLETE", 1)
+    w:Wait(0.5)
+    w:TurnedIn(1)
+    w:ClosePanel()
+    w.npc = "npc-B"
+    w:Fire("PLAYER_TARGET_CHANGED")
+    w:Wait(0.8)
+    w:Menu({ options = { Vendor(20) } })
+    w:Wait(0.5)
+    Check("the next NPC is not held for the last one's follow-up", w.did.option[1], 20)
+
+    w = World()
+    w:Panel("QUEST_COMPLETE", 1)
+    w:Wait(0.5)
+    w:TurnedIn(1)
+    w:ClosePanel()
+    w:Fire("PLAYER_TARGET_CHANGED")
+    w:Wait(0.5)
+    w:Menu({ options = { Vendor(20) } })
+    w:Wait(1)
+    Check("the same NPC's vendor is held for the follow-up", #w.did.option, 0)
+    w.available = { Available(2) }
+    w:Wait(0.5)
+    Check("...which is then taken", w.did.select[1], 2)
+
+    w = World()   -- a quest that finished in the field, no NPC involved
+    w:TurnedIn(1)
+    w:Wait(0.5)
+    w:Menu({ options = { Vendor(20) } })
+    w:Wait(0.5)
+    Check("a turn-in in the field holds no NPC", w.did.option[1], 20)
+
+    w = World()   -- the follow-up is itself a quest option
+    w.config.gossip.whitelist = { "browse goods" }
+    w.safety.RebuildLists()
+    w:Panel("QUEST_COMPLETE", 1)
+    w:Wait(0.5)
+    w:TurnedIn(1)
+    w:ClosePanel()
+    w:Wait(0.3)
+    w:Menu({ options = { Vendor(20), QuestOption(21) } })
+    w:Wait(0.5)
+    Check("a whitelisted option keeps its place: held, nothing jumps ahead of it", #w.did.option, 0)
+    w:Wait(4)
+    Check("...and it goes first once the hold ends", w.did.option[1], 20)
+
+    w = World()   -- two quest options, the player whitelisted the second
+    w.config.gossip.whitelist = { "the long way" }
+    w.safety.RebuildLists()
+    w:Panel("QUEST_COMPLETE", 1)
+    w:Wait(0.5)
+    w:TurnedIn(1)
+    w:ClosePanel()
+    w:Wait(0.3)
+    local chosen = QuestOption(22)
+    chosen.name, chosen.orderIndex = "The long way", 1
+    w:Menu({ options = { QuestOption(21), chosen } })
+    w:Wait(6)
+    Check("the whitelisted quest option is the one taken", w.did.option[1], 22)
+
+    w = World()
+    w:Panel("QUEST_COMPLETE", 1)
+    w:Wait(0.5)
+    w:TurnedIn(1)
+    w:ClosePanel()
+    w:Wait(0.3)
+    w:Menu({ options = { Vendor(20), QuestOption(21) } })
+    w:Wait(0.5)
+    Check("a (Quest) option is the follow-up: taken now, ahead of the vendor", w.did.option[1], 21)
+    Check("...and only that", #w.did.option, 1)
+
+    w = World()
+    w.force = true
+    w:Panel("QUEST_COMPLETE", 1)
+    w:Wait(0.5)
+    w:TurnedIn(1)
+    w:ClosePanel()
+    w:Wait(0.3)
+    w:Menu({ options = { Vendor(20), QuestOption(21) } })
+    w:Wait(6)
+    Check("a forced menu stays the player's", #w.did.option, 0)
+end
+
+-- ---------------------------------------------------------------- open menus that change late
+do
+    local w = World()
+    w:Menu({ active = { Active(1, false) }, options = { QuestOption(30), Vendor(31) } })
+    w.options = { Vendor(31), Vendor(32) }
+    w:Wait(10)
+    local before = #w.did.select
+    w:Fire("QUEST_LOG_UPDATE")
+    w:Wait(1)
+    Check("unchanged menu is not re-read", w.services.IsScheduled("content_repump"), false)
+    w.active = { Active(1, true) }
+    w:Fire("QUEST_LOG_UPDATE")
+    w:Wait(1)
+    Check("quest that turns complete in an open menu is handed in", #w.did.select, before + 1)
+end
+do  -- quest greeting window (no gossip)
+    local w = World()
+    w.greetActive = { Active(1, false) }
+    w:Greeting()
+    w:Wait(1)
+    w.greetActive = { Active(1, true) }
+    w:Wait(1)
+    Check("greeting: quest turning complete soon after is taken", w.did.select[1], 1)
+
+    w = World()
+    w.greetActive = { Active(1, false) }
+    w:Greeting()
+    w:Wait(10)
+    w.greetActive = { Active(1, true) }
+    w:Fire("QUEST_LOG_UPDATE")
+    w:Wait(1)
+    Check("greeting: quest turning complete much later is taken", w.did.select[1], 1)
+
+    w = World()   -- the refused step's 5s memory runs out while the list is still open
+    w.greetActive = { Active(1, true) }
+    w:Greeting()
+    w:Wait(0.5)
+    Check("greeting: first try", #w.did.select, 1)
+    w:ClosePanel()
+    w:Wait(1)
+    w:Greeting()
+    w:Wait(6)
+    Check("greeting: tried again after a lost step", #w.did.select >= 2, true)
+
+    w = World()   -- list data that arrives after the window
+    w:Greeting()
+    w:Wait(0.3)
+    w.greetAvailable = { Available(3) }
+    w:Wait(1)
+    Check("greeting: late list is read", w.did.select[1], 3)
+end
+
+-- ---------------------------------------------------------------- the player took over
+for _, greeting in ipairs({ false, true }) do   -- a tap while the look is still pending
+    local w = World()
+    if greeting then
+        w.greetActive = { Active(1, true) }
+        w:Greeting()
+    else
+        w:Menu({ available = { Available(1) } })
+    end
+    w.shift = true
+    w:Fire("MODIFIER_STATE_CHANGED", "LSHIFT", 1)
+    w:Wait(0.1)
+    w.shift = false
+    w:Fire("MODIFIER_STATE_CHANGED", "LSHIFT", 0)
+    w:Wait(3)
+    w:Fire("QUEST_LOG_UPDATE")
+    w:Wait(2)
+    Check((greeting and "greeting" or "menu") .. " stays manual after a modifier", #w.did.select, 0)
+end
+do  -- a tap during the hold after a turn-in, when the menu was already looked at
+    local w = World()
+    w:Panel("QUEST_COMPLETE", 1)
+    w:Wait(0.5)
+    w:TurnedIn(1)
+    w:ClosePanel()
+    w:Wait(0.3)
+    w:Menu({ options = { Vendor(20) } })
+    w:Wait(1)
+    w:Fire("MODIFIER_STATE_CHANGED", "LSHIFT", 1)
+    w:Fire("MODIFIER_STATE_CHANGED", "LSHIFT", 0)
+    w:Wait(5)
+    w.active = { Active(5, true) }
+    w:Fire("QUEST_LOG_UPDATE")
+    w:Wait(2)
+    Check("held menu stays manual after a modifier: no option", #w.did.option, 0)
+    Check("held menu stays manual after a modifier: no quest", #w.did.select, 0)
+end
+for _, refreshed in ipairs({ false, true }) do   -- declined the game's own prompt
+    local w = World()
+    w:Menu({ options = { QuestOption(10), QuestOption(12) } })
+    w:Wait(0.1)
+    Check("first quest option taken", w.did.option[1], 10)
+    w:Popup("GOSSIP_CONFIRM")
+    if refreshed then
+        w.options = { QuestOption(11) }
+        w:Fire("GOSSIP_OPTIONS_REFRESHED")
+    end
+    w:Wait(8)
+    w:ClosePopup()
+    w:Wait(1)
+    w.active = { Active(5, false) }
+    w:Fire("QUEST_LOG_UPDATE")
+    w:Wait(2)
+    Check("a later quest log update does not resume a declined walk", #w.did.option, 1)
+end
+do  -- a reward highlighted by hand while a popup held JustQuest back
+    local w = World()
+    w.e.GetNumQuestChoices = function() return 3 end
+    w.e.QuestInfoFrame = { itemChoice = 0 }
+    w:Popup("PARTY_INVITE")
+    w:Panel("QUEST_COMPLETE", 1)
+    w:Wait(1)
+    w.e.QuestInfoFrame.itemChoice = 2
+    w:ClosePopup()
+    w:Wait(2)
+    Check("a reward picked by hand is not overridden", w.did.reward, 0)
+end
+
+-- ---------------------------------------------------------------- tracker popups
+do
+    local w = World()
+    w.available = {}
+    w:Panel("QUEST_COMPLETE", 1)     -- reward left for the player
+    w:Wait(1)
+    w.popups = { { 50, "OFFER" } }
+    w:Fire("QUEST_LOG_UPDATE")
+    w:Fire("QUEST_AUTOCOMPLETE", 51)
+    w.inLog[51] = true
+    w:Wait(5)
+    Check("offer popup does not replace an open quest window", #w.did.offer, 0)
+    Check("auto-complete does not replace an open quest window", #w.did.turnin, 0)
+    w.e.ShowQuestComplete = function(id) table.insert(w.did.turnin, id) w.e.QuestFrame:Show() end
+    w:ClosePanel()
+    w:Wait(3)
+    Check("one window at a time", #w.did.offer + #w.did.turnin, 1)
+    w:ClosePanel()
+    w:Wait(3)
+    Check("offer popup opened after the window closed", w.did.offer[1], 50)
+    Check("auto-complete opened after the window closed", w.did.turnin[1], 51)
+end
+do  -- closing a menu, or a target change right after, must not lose them
+    for _, retarget in ipairs({ false, true }) do
+        local w = World()
+        w:Menu({ options = { Vendor(20), Vendor(21) } })
+        w:Wait(5)
+        w.inLog[51], w.inLog[52] = true, true
+        -- The client opens the quest window for what it is asked to show.
+        w.e.ShowQuestComplete = function(id) table.insert(w.did.turnin, id) w.questID = id w.e.QuestFrame:Show() end
+        w:Fire("QUEST_AUTOCOMPLETE", 51)
+        w:Fire("QUEST_AUTOCOMPLETE", 52)
+        w:CloseMenu()
+        if retarget then w:Wait(0.3) w:Fire("PLAYER_TARGET_CHANGED") end
+        w:Wait(3)
+        Check("first auto-complete opened", w.did.turnin[1], 51)
+        Check("second one waits its turn", #w.did.turnin, 1)
+        w:ClosePanel()
+        w:Wait(3)
+        Check("second auto-complete opened after it", w.did.turnin[2], 52)
+    end
+end
+do
+    local w = World()
+    w:Fire("UI_ERROR_MESSAGE", 1, "Quest log full")
+    w.popups = { { 50, "OFFER" } }
+    w:Fire("QUEST_LOG_UPDATE")
+    Check("offer popup kept while the quest log is full", #w.popups, 1)
+    w:Menu({ available = { Available(1) } })
+    w:Wait(8)
+    Check("no accept while the log is full", #w.did.select, 0)
+    w:Fire("QUEST_REMOVED", 9)
+    w:Wait(1)
+    Check("open NPC looked at again once a slot frees", w.did.select[1], 1)
+end
+
+-- ---------------------------------------------------------------- currency prompt
+do
+    local w = World()
+    w.currencies = 1
+    w:Panel("QUEST_PROGRESS", 1)
+    w:Wait(1)
+    assert(w.popupData, "currency prompt shown")
+    w:TurnedIn(77)                    -- a bonus objective finishes nearby
+    w:Wait(0.5)
+    w.e.StaticPopupDialogs.JUSTQUEST_CONFIRM_CURRENCY.OnAccept(nil, w.popupData)
+    Check("Turn In still works after another quest completes", w.did.complete, 1)
+
+    w = World()                       -- declining it is final: nothing asks or spends again
+    w.currencies = 1
+    w:Panel("QUEST_PROGRESS", 1)
+    w:Wait(1)
+    w:Fire("QUEST_PROGRESS")
+    w:ClosePopup()
+    w.e.StaticPopupDialogs.JUSTQUEST_CONFIRM_CURRENCY.OnCancel(nil, w.popupData)
+    w.popupData = nil
+    w:Wait(5)
+    Check("declined currency prompt is not shown again", w.popupData, nil)
+    Check("...and nothing was spent", w.did.complete, 0)
+end
+
+-- ---------------------------------------------------------------- combinations
+do  -- a freed log slot is no reason to take a menu back from the player
+    local w = World()
+    w:Fire("UI_ERROR_MESSAGE", 1, "Quest log full")
+    w:Menu({ available = { Available(1) } })
+    w:Wait(1)
+    w:Fire("MODIFIER_STATE_CHANGED", "LSHIFT", 1)
+    w:Fire("MODIFIER_STATE_CHANGED", "LSHIFT", 0)
+    w:Wait(2)
+    w:Fire("QUEST_REMOVED", 9)
+    w:Wait(2)
+    Check("freed slot leaves a taken-over menu alone", #w.did.select, 0)
+end
+for _, seconds in ipairs({ 1, 3, 5, 8 }) do   -- declined soon or late, after a turn-in or not
+    for _, turnedIn in ipairs({ false, true }) do
+        local w = World()
+        if turnedIn then
+            w:Panel("QUEST_COMPLETE", 1)
+            w:Wait(0.5)
+            w:TurnedIn(1)
+            w:ClosePanel()
+            w:Wait(0.3)
+        end
+        w:Menu({ options = { QuestOption(10) } })
+        w:Wait(0.3)
+        Check("option before the confirm", w.did.option[1], 10)
+        w:Popup("GOSSIP_CONFIRM")
+        w.options = { QuestOption(11) }
+        w:Fire("GOSSIP_OPTIONS_REFRESHED")
+        w:Wait(seconds)
+        w:ClosePopup()
+        w:Wait(3)
+        Check("confirm declined after " .. seconds .. "s stays declined", #w.did.option, 1)
+    end
+end
+do  -- the tracker lists the same quest its event announced
+    local w = World()
+    w.inLog[51] = true
+    w.e.ShowQuestComplete = function(id) table.insert(w.did.turnin, id) w.e.QuestFrame:Show() end
+    w.popups = { { 51, "COMPLETE" } }
+    w:Fire("QUEST_AUTOCOMPLETE", 51)
+    w:Fire("QUEST_LOG_UPDATE")
+    w:Wait(2)
+    w:ClosePanel()
+    w:Wait(3)
+    w:Fire("QUEST_LOG_UPDATE")
+    w:Wait(3)
+    Check("a finished quest's window the player closed is not reopened", #w.did.turnin, 1)
+end
+do  -- an invite is up when a finished quest's turn comes, or when it is announced
+    for _, invited in ipairs({ "before", "after" }) do
+        local w = World()
+        w.inLog[51] = true
+        if invited == "before" then w:Popup("PARTY_INVITE") end
+        w:Menu({ options = { Vendor(20), Vendor(21) } })
+        w:Wait(1)
+        w:Fire("QUEST_AUTOCOMPLETE", 51)
+        w:CloseMenu()
+        w:Popup("PARTY_INVITE")
+        w:Wait(4)
+        Check("auto-complete waits for the popup (" .. invited .. ")", #w.did.turnin, 0)
+        w:ClosePopup()
+        w:Wait(3)
+        Check("auto-complete opened after the popup (" .. invited .. ")", w.did.turnin[1], 51)
+    end
+    local w = World()
+    w:Popup("PARTY_INVITE")
+    w.popups = { { 50, "OFFER" } }
+    w:Fire("QUEST_LOG_UPDATE")
+    w:Wait(4)
+    w:ClosePopup()
+    w:Wait(3)
+    Check("offer opened after the popup", w.did.offer[1], 50)
+end
+do  -- the server confirms the turn-in late
+    local w = World()
+    w:Panel("QUEST_COMPLETE", 1)
+    w:Wait(0.5)
+    w:ClosePanel()
+    w:Wait(1.3)
+    w:TurnedIn(1)
+    w:Menu({ options = { Vendor(20) } })
+    w:Wait(1)
+    Check("a slow turn-in still holds the menu", #w.did.option, 0)
+    w.available = { Available(2) }
+    w:Wait(0.5)
+    Check("...for its follow-up", w.did.select[1], 2)
+end
+
+-- ---------------------------------------------------------------- one prompt, two answers
+for _, which in ipairs({ "GOSSIP_CONFIRM", "GOSSIP_ENTER_CODE" }) do
+    local w = World()   -- accepted, and the server leaves the same menu up
+    w:Menu({ active = { Active(1, false) }, options = { QuestOption(10) } })
+    w:Wait(0.3)
+    w:Popup(which)
+    w:Wait(8)
+    w.e.C_GossipInfo.SelectOption(10, "", which == "GOSSIP_CONFIRM" or nil)
+    w:ClosePopup()
+    w:Wait(0.3)
+    w.active = { Active(1, true) }
+    w:Wait(1)
+    Check(which .. " accepted: the menu goes on", w.did.select[1], 1)
+
+    for _, event in ipairs({ "QUEST_LOG_UPDATE", "QUEST_REMOVED", "QUEST_TURNED_IN", "GOSSIP_OPTIONS_REFRESHED" }) do
+        w = World()     -- the player clicked an option by hand and declined its prompt
+        w:Fire("UI_ERROR_MESSAGE", 1, "Quest log full")
+        w:Menu({ available = { Available(1) }, options = { Vendor(20), Vendor(21) } })
+        w:Wait(10)
+        w:Popup(which)
+        w:Wait(1)
+        w:ClosePopup()
+        w:Wait(1)
+        w.active = { Active(5, true) }
+        w.options = { Vendor(20), Vendor(21), QuestOption(22) }
+        w:Fire(event, 9)
+        w:Wait(3)
+        Check(which .. " declined, then " .. event .. ": no quest", #w.did.select, 0)
+        Check(which .. " declined, then " .. event .. ": no option", #w.did.option, 0)
+        w:CloseMenu()
+        w:Wait(3)
+        w:Menu({ active = { Active(5, true) } })
+        w:Wait(1)
+        Check(which .. " declined: reopening the menu starts over", w.did.select[1], 5)
+    end
+end
+for _, delay in ipairs({ 0.1, 0.2, 0.4, 1 }) do   -- accepted, and the next page takes a while
+    local w = World()
+    w:Menu({ options = { QuestOption(10), QuestOption(12) } })
+    w:Wait(0.3)
+    w:Popup("GOSSIP_CONFIRM")
+    w:Wait(1)
+    w.e.C_GossipInfo.SelectOption(10, "", true)
+    w:ClosePopup()
+    w:Wait(delay)
+    w:Menu({ options = { QuestOption(40) } })
+    w:Wait(1)
+    Check("reply after " .. delay .. "s: only the new page's option follows", table.concat(w.did.option, ","), "10,10,40")
+end
+do  -- the same menu comes back after its option, with a target change each time
+    local w = World()
+    w:Menu({ options = { QuestOption(10) } })
+    w:Wait(0.3)
+    for _ = 1, 3 do   -- within the 2s in which a re-shown menu is the same conversation
+        w:CloseMenu()
+        w:Menu({ options = { QuestOption(10) } })
+        w:Fire("PLAYER_TARGET_CHANGED")
+        w:Wait(0.5)
+    end
+    Check("a target change does not make an option new again", #w.did.option, 1)
+    w:CloseMenu()
+    w.npc = "npc-B"
+    w:Menu({ options = { QuestOption(10) } })
+    w:Fire("PLAYER_TARGET_CHANGED")
+    w:Wait(0.5)
+    Check("...but another NPC's option is", #w.did.option, 2)
+end
+
+-- ---------------------------------------------------------------- windows that take a moment
+for _, second in ipairs({ "QUEST_AUTOCOMPLETE", "OFFER" }) do
+    local w = World()
+    w.inLog[51], w.inLog[52] = true, true
+    local opening
+    w.e.ShowQuestComplete = function(id) table.insert(w.did.turnin, id) opening = true end
+    w.popups = { { 51, "COMPLETE" }, { 52, second == "OFFER" and "OFFER" or "COMPLETE" } }
+    w:Fire("QUEST_AUTOCOMPLETE", 51)
+    if second == "OFFER" then w.inLog[52] = nil else w:Fire("QUEST_AUTOCOMPLETE", 52) end
+    w:Fire("QUEST_LOG_UPDATE")
+    w:Wait(0.3)
+    assert(opening, "first window asked for")
+    w.e.QuestFrame:Show()
+    w:Wait(3)
+    Check("the first window is not replaced (" .. second .. ")", #w.did.turnin + #w.did.offer, 1)
+    Check("the second stays in the tracker (" .. second .. ")", w.popups[1] and w.popups[1][1], 52)
+    w:ClosePanel()
+    w:Wait(3)
+    Check("the second opens afterwards (" .. second .. ")", w.did.turnin[2] or w.did.offer[1], 52)
+end
+do
+    local w = World()   -- handed in or dropped while it waited
+    w.inLog[51] = true
+    w:Menu({ options = { Vendor(20), Vendor(21) } })
+    w:Wait(1)
+    w:Fire("QUEST_AUTOCOMPLETE", 51)
+    w.inLog[51] = nil
+    w:CloseMenu()
+    w:Wait(3)
+    Check("a quest no longer in the log is not opened", #w.did.turnin, 0)
+
+    w = World()         -- the player opened it from the tracker before its turn came, and closed it
+    w.inLog[51] = true
+    w:Popup("PARTY_INVITE")
+    w:Fire("QUEST_AUTOCOMPLETE", 51)
+    w:ClosePopup()
+    w:Panel("QUEST_COMPLETE", 51)
+    w:Wait(2)
+    w:ClosePanel()
+    w:Wait(3)
+    Check("a window the player already opened and closed is not reopened", #w.did.turnin, 0)
+
+    w = World()         -- another quest finishing does not make this turn-in forget its NPC
+    w:Panel("QUEST_COMPLETE", 1)
+    w:Wait(0.5)
+    w:TurnedIn(77)
+    w:Wait(4)
+    w:ClosePanel()
+    w:Wait(1.3)
+    w:TurnedIn(1)
+    w:Menu({ options = { Vendor(20) } })
+    w:Wait(1)
+    Check("a slow turn-in holds its menu after another quest finished", #w.did.option, 0)
+
+    w = World()         -- fast mode hides a list only while something is still to come in it
+    w.config.fastMode = true
+    w:Panel("QUEST_COMPLETE", 1)
+    w:Wait(0.5)
+    w:TurnedIn(1)
+    w:ClosePanel()
+    w.greetActive = { Active(3, false) }
+    w:Greeting()
+    w:Wait(2.5)
+    Check("fast mode shows a finished list", w.e.QuestFrame.alpha, 1)
+end
+
+-- ---------------------------------------------------------------- shared quests
+for _, paced in ipairs({ false, true }) do   -- the sharer is gone by the time the window is answered
+    local w = World()
+    local giver = true
+    w.e.UnitIsPlayer = function() return giver end
+    w.e.UnitIsUnit = function() return false end
+    if paced then w.services.NoteStep() else w:Popup("PARTY_INVITE") end
+    w:Panel("QUEST_DETAIL", 1)
+    giver = false
+    w:Wait(1)
+    w:ClosePopup()
+    w:Wait(2)
+    Check("a share stays a share once its sharer is out of range", w.did.accept, 0)
+    w:Panel("QUEST_DETAIL", 2)
+    w:Wait(1)
+    Check("...and the next quest is judged on its own", w.did.accept, 1)
+end
+
+-- ---------------------------------------------------------------- events that land late
+do  -- the accept is confirmed after the next menu was already answered
+    local w = World()
+    w:Menu({ available = { Available(1), Available(2) } })
+    w:Wait(0.3)
+    w:CloseMenu(true)
+    w:Panel("QUEST_DETAIL", 1)
+    w:Wait(0.3)
+    w:ClosePanel()
+    w:Menu({ available = { Available(2) } })
+    w:Wait(0.1)
+    Check("the next quest is picked", w.did.select[2], 2)
+    w.inLog[1] = true
+    w:Fire("QUEST_ACCEPTED", 1)
+    w:Wait(0.6)
+    Check("a late accept does not pick the next quest twice", #w.did.select, 2)
+    Check("...or end its step", w.safety.IsBusy(), true)
+end
+do  -- a slow reply to a pick
+    local w = World()
+    w:Menu({ available = { Available(1) } })
+    w:Wait(2.5)
+    Check("a slow reply does not pick the quest twice", #w.did.select, 1)
+
+    w = World()   -- the server never answers for the first one
+    w:Menu({ available = { Available(1), Available(2) } })
+    w:Wait(3)
+    Check("a quest the server ignores does not block the next", w.did.select[2], 2)
+
+    w = World()   -- a repeatable hand-in is listed as available and opens its progress page
+    local again = Available(1)
+    again.repeatable = true
+    for _ = 1, 3 do
+        w:Menu({ available = { again } })
+        w:Wait(0.3)
+        w:CloseMenu(true)
+        w:Panel("QUEST_PROGRESS", 1)
+        w:Wait(0.3)
+        w:Panel("QUEST_COMPLETE", 1)
+        w:Wait(0.3)
+        w:TurnedIn(1)
+        w:ClosePanel()
+    end
+    Check("a repeatable hand-in is picked again at once", #w.did.select, 3)
+
+    w = World()   -- the player took the window over, then came back
+    w:Menu({ available = { Available(1) } })
+    w:Wait(0.1)
+    w.shift = true
+    w:Fire("MODIFIER_STATE_CHANGED", "LSHIFT", 1)
+    w:CloseMenu(true)
+    w:Panel("QUEST_DETAIL", 1)
+    w:ClosePanel()
+    w.shift = false
+    w:Fire("MODIFIER_STATE_CHANGED", "LSHIFT", 0)
+    w:Wait(1.2)
+    w:Menu({ available = { Available(1) } })
+    w:Wait(0.3)
+    Check("a quest whose window did open is picked on return", #w.did.select, 2)
+end
+do  -- a greeting list comes back in the same window before the accept is confirmed
+    local w = World()
+    local closed = 0
+    w.e.CloseQuest = function() closed = closed + 1 end
+    w:Panel("QUEST_DETAIL", 1)
+    w:Wait(0.3)
+    w:ClosePanel()
+    w.greetAvailable = { Available(2) }
+    w:Greeting()
+    w:Fire("QUEST_ACCEPTED", 1)
+    Check("a late accept does not close the NPC's list", closed, 0)
+    w:Wait(0.5)
+    Check("...and its next quest is taken", w.did.select[1], 2)
+    w = World()
+    closed = 0
+    w.e.CloseQuest = function() closed = closed + 1 end
+    w:Panel("QUEST_DETAIL", 1)
+    w:Wait(0.3)
+    w:Fire("QUEST_ACCEPTED", 1)
+    Check("an offer left open by its accept is still closed", closed, 1)
+end
+for _, event in ipairs({ "QUEST_DATA_LOAD_RESULT", "QUEST_ACCEPTED", "QUEST_FINISHED" }) do
+    local w = World()   -- a menu whose option was just taken, before the reply
+    w:Menu({ options = { QuestOption(11), QuestOption(12) } })
+    w:Wait(0.08)
+    Check("first option taken", w.did.option[1], 11)
+    w:Fire(event, 999, true)
+    w:Wait(0.6)
+    Check(event .. ": the answered menu is not answered again", #w.did.option, 1)
+    w:Menu({ options = { QuestOption(12) } })
+    w:Wait(0.3)
+    Check(event .. ": the menu that comes back is", w.did.option[2], 12)
+end
+do  -- the menu is back before the accept is confirmed, without its next quest yet
+    local w = World()
+    w:Panel("QUEST_DETAIL", 1)
+    w:Wait(0.3)
+    w:ClosePanel()
+    w:Menu({ options = { Vendor(20) } })
+    w:Wait(0.4)
+    w:Fire("QUEST_ACCEPTED", 1)
+    w:Wait(0.5)
+    Check("the vendor is held for the follow-up of an unconfirmed accept", #w.did.option, 0)
+    w.available = { Available(2) }
+    w:Wait(0.5)
+    Check("...which is then taken", w.did.select[1], 2)
+end
+do  -- an accept refused for a full log brings no follow-up
+    local w = World()
+    w:Panel("QUEST_DETAIL", 1)
+    w:Wait(0.3)
+    w:Fire("UI_ERROR_MESSAGE", 1, "Quest log full")
+    w:ClosePanel()
+    w:Menu({ available = { Available(1) }, options = { Vendor(20) } })
+    w:Wait(0.5)
+    Check("a refused accept does not hold the vendor", w.did.option[1], 20)
+end
+do  -- a quest finishing elsewhere while a pick is on its way
+    local w = World()
+    w:Menu({ available = { Available(1) } })
+    w:Wait(0.1)
+    w:TurnedIn(77)
+    Check("another quest's turn-in does not end this step", w.safety.IsBusy(), true)
+end
+for _, wait in ipairs({ 1, 10 }) do   -- a log slot freed while the menu is still being watched, and after
+    local w = World()
+    w:Fire("UI_ERROR_MESSAGE", 1, "Quest log full")
+    w:Menu({ available = { Available(1) } })
+    w:Wait(wait)
+    Check("a full log takes nothing", #w.did.select, 0)
+    w:Fire("QUEST_REMOVED", 50)
+    w:Wait(0.5)
+    Check("a freed log slot takes the waiting quest", w.did.select[1], 1)
+end
+do  -- a hand-opened vendor ends the conversation it came from
+    local w = World()
+    w.e.Enum.PlayerInteractionType = { None = 0, Gossip = 3, QuestGiver = 4, Merchant = 5 }
+    w.shift = true
+    w:Menu({ options = { Vendor(20) } })
+    w.shift = false
+    w:Fire("MODIFIER_STATE_CHANGED", "LSHIFT", 0)
+    w:Wait(1)
+    w:CloseMenu(true)
+    w.services._OnInteractionEvent(nil, "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", 5)
+    w:Wait(1)
+    w.services._OnInteractionEvent(nil, "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", 5)
+    w:Wait(0.5)
+    w.npc = "npc-B"
+    w:Menu({ available = { Available(1) } })
+    w:Wait(0.5)
+    Check("the NPC after a hand-opened vendor is automated", w.did.select[1], 1)
+end
+do  -- the action bar checks live in C_ActionBar
+    local w = World()
+    w.e.C_ActionBar = { HasOverrideActionBar = function() return true end }
+    w:Menu({ available = { Available(1) } })
+    w:Wait(1)
+    Check("nothing is done from a special action bar", #w.did.select, 0)
+end
+
+for _, event in ipairs({ "UPDATE_OVERRIDE_ACTIONBAR", "UPDATE_POSSESS_BAR", "UNIT_ENTERED_VEHICLE" }) do
+    local unit = event == "UNIT_ENTERED_VEHICLE" and "player" or nil
+    for _, controlled in ipairs({ false, true }) do
+        local w = World()   -- the bar changes while a menu, or a quest window, is about to be answered
+        local bar = false
+        w.e.C_ActionBar = { HasOverrideActionBar = function() return bar end }
+        w:Menu({ available = { Available(1) } })
+        bar = controlled
+        w:Fire(event, unit)
+        bar = false
+        w:Wait(1)
+        local stands = controlled or unit ~= nil
+        Check(event .. (controlled and " with" or " without") .. " a special bar: menu", #w.did.select, stands and 0 or 1)
+        w = World()
+        w.e.C_ActionBar = { HasOverrideActionBar = function() return bar end }
+        w.services.NoteStep()
+        w:Panel("QUEST_DETAIL", 1)
+        bar = controlled
+        w:Fire(event, unit)
+        bar = false
+        w:Wait(1)
+        Check(event .. (controlled and " with" or " without") .. " a special bar: offer", w.did.accept, stands and 0 or 1)
+    end
+end
+do  -- the player declines a prompt, then clicks another option in the same menu
+    local function Declined()
+        local w = World()
+        local menu = { QuestOption(11), QuestOption(12) }
+        w:Menu({ options = menu })
+        w:Wait(0.1)
+        w:Popup("GOSSIP_CONFIRM", { optionID = 11 })
+        w:Wait(1)
+        w:ClosePopup()
+        w:Wait(3)
+        Check("declined: the menu is the player's", #w.did.option, 1)
+        return w, menu
+    end
+    local w = Declined()
+    w.e.C_GossipInfo.SelectOptionByIndex(1)
+    w:Fire("QUEST_DATA_LOAD_RESULT", 5, true)
+    w:Wait(0.4)
+    Check("nothing is taken before the reply to the player's click", #w.did.option, 1)
+    w:Menu({ available = { Available(7) } })
+    w:Wait(0.5)
+    Check("the menu their click leads to is automated", w.did.select[1], 7)
+
+    local menu
+    w, menu = Declined()
+    w.e.C_GossipInfo.SelectOptionByIndex(1)
+    w:Wait(0.2)
+    w:Menu({ options = menu })
+    w:Wait(5)
+    Check("the declined menu coming back stays the player's", #w.did.option, 1)
+
+    w = Declined()   -- no click: the menu changing by itself is not an answer
+    w:Menu({ available = { Available(7) } })
+    w:Wait(5)
+    Check("a declined menu re-sent without a click stays the player's", #w.did.select, 0)
+
+    w = Declined()   -- their click raises a prompt too, and that is declined as well
+    w.e.C_GossipInfo.SelectOptionByIndex(1)
+    w:Popup("GOSSIP_ENTER_CODE", 12)
+    w:Wait(1)
+    w:ClosePopup()
+    w:Menu({ available = { Available(7) } })
+    w:Wait(5)
+    Check("a second declined prompt hands the menu back to the player", #w.did.select, 0)
+
+    w = Declined()   -- the same, with the prompt raised inside the click itself
+    w.inClick = function() w:Popup("GOSSIP_ENTER_CODE", 12) end
+    w.e.C_GossipInfo.SelectOptionByIndex(1)
+    w:Wait(1)
+    w:ClosePopup()
+    w:Menu({ available = { Available(7) } })
+    w:Wait(5)
+    Check("...whenever the prompt comes up", #w.did.select, 0)
+
+    w = Declined()   -- the declined menu comes back changed: still the one they declined
+    w.e.C_GossipInfo.SelectOptionByIndex(1)
+    w:Menu({ active = { Active(5, true) }, options = { QuestOption(11), QuestOption(13) } })
+    w:Wait(5)
+    Check("the declined menu stays the player's when it changes: options", #w.did.option, 1)
+    Check("...and quests", #w.did.select, 0)
+
+    w, menu = Declined()   -- ...or after a page in between
+    w.e.C_GossipInfo.SelectOptionByIndex(1)
+    w:Menu({ options = { QuestOption(21) } })
+    w:Wait(0.5)
+    Check("the page in between is automated", w.did.option[2], 21)
+    w:Menu({ options = menu })
+    w:Wait(5)
+    Check("the declined menu stays the player's after another page", #w.did.option, 2)
+
+    w = Declined()   -- the declined option listed without its ID
+    w.e.C_GossipInfo.SelectOptionByIndex(1)
+    local nameless = QuestOption(11)
+    nameless.gossipOptionID = nil
+    w:Menu({ available = { Available(7) }, options = { nameless } })
+    w:Wait(5)
+    Check("an option without an ID may be the declined one", #w.did.select, 0)
+
+    w = Declined()   -- a prompt that does not say which option it is for
+    w.e.C_GossipInfo.SelectOptionByIndex(1)
+    w:Popup("GOSSIP_CONFIRM")
+    w:ClosePopup()
+    w.e.C_GossipInfo.SelectOptionByIndex(1)
+    w:Menu({ available = { Available(7) } })
+    w:Wait(5)
+    Check("an unidentified prompt leaves the conversation to the player", #w.did.select, 0)
+end
+do  -- a quest item from a turn-in lands between two windows of the conversation, or under one
+    local w = World()
+    w.Load("Database\\ContainerDB.lua")
+    local containers = w.Load("Engines\\ContainerEngine.lua")
+    local used = 0
+    w.e.NUM_TOTAL_EQUIPPED_BAG_SLOTS, w.e.BACKPACK_CONTAINER = 0, 0
+    w.e.C_Container = {
+        GetContainerNumSlots = function() return 1 end,
+        GetContainerItemInfo = function() return { itemID = 900, isBound = true, stackCount = 1 } end,
+        GetContainerItemCooldown = function() return 0, 0 end,
+        GetContainerItemQuestInfo = function() return { questID = 60, isActive = false } end,
+        UseContainerItem = function() used = used + 1 end,
+    }
+    w:Panel("QUEST_COMPLETE", 1)
+    w:Wait(0.5)
+    w:TurnedIn(1)
+    w:ClosePanel()
+    containers.OnBagUpdateDelayed()
+    w:Wait(0.3)
+    Check("a bag starter waits between windows", used, 0)
+    w:Menu({ active = { Active(5, false) } })
+    w:Wait(3)
+    Check("...and while a menu is open", used, 0)
+    w:CloseMenu()
+    w:Wait(2)
+    Check("...then starts soon after the conversation", used, 1)
+end
+
+assert(#failures == 0, #failures .. " failed: " .. table.concat(failures, " | "))
+print("PASS: steps survive target changes, popups, slow follow-ups, late list changes and tracker popups")

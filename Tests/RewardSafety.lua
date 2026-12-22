@@ -6,7 +6,7 @@ local function Context(forever)
     local c = { items = {}, selected = {}, halted = {}, choices = 2, now = 100, timers = {} }
     local e = setmetatable({}, { __index = _G })
     local modules, ns = {}, { Core = {}, _stats = {} }
-    c.env = e
+    c.env, c.modules = e, modules
     e._G = e
     e.WOW_PROJECT_CAMELOT = 99
     e.WOW_PROJECT_ID = forever == false and 1 or 99
@@ -63,7 +63,9 @@ local function Context(forever)
     c.config.quest.autoReward = true
     modules.Config = { Get = function(group, key) return c.config[group][key] end }
     modules.Services = {
-        ValidateAutomationPreconditions = function() return true end,
+        ValidateAutomationPreconditions = function() return not c.popup end,
+        IsBlockedForNow = function() return c.popup == true end,
+        RestoreAutomationFrames = function() c.restored = true end,
         Debug = function() end,
         OutputHalt = function(reason) table.insert(c.halted, reason) end,
         SafeCall = function(fn, ...) return fn(...) end,
@@ -187,6 +189,38 @@ for _, simple in ipairs({ false, true }) do
         Equal(c.selected[1], 2)
     end)
 end
+Test("a popup during the data wait does not lose the reward", function()
+    local c = Context()
+    c.items[2].uncached = true
+    c.reward.ProcessQuestReward(true)
+    c.popup = true
+    c.items[2].uncached = false
+    c.timers.reward_data_retry()
+    Equal(c.reason, nil)
+    Equal(c.restored, true)  -- fast mode: the window is not kept hidden behind the popup
+    c.popup = false
+    c.timers.reward_data_retry()
+    Equal(#c.selected, 1)
+end)
+Test("a reward picked by hand during the data wait is the player's", function()
+    local c = Context()
+    c.items[2].uncached = true
+    c.reward.ProcessQuestReward(true)
+    c.popup = true
+    c.timers.reward_data_retry()
+    c.env.QuestInfoFrame = { itemChoice = 1 }
+    c.items[2].uncached = false
+    c.popup = false
+    c.timers.reward_data_retry()
+    Equal(#c.selected, 0)
+    Equal(c.reason, "reward_picked_by_hand")
+end)
+Test("a choice left for the player is not an answer still to come", function()
+    local c, left = Context(), nil
+    c.modules.QuestEngine = { NoteHandInLeft = function(id) left = id end }
+    c.reward.HaltForManualSelection("auto_reward_disabled")
+    Equal(left, 1)
+end)
 Test("unloaded reward waits and eventually halts without choosing", function()
     local c = Context()
     c:Add(1, { class = 9, uncached = true })

@@ -159,21 +159,17 @@ end
 
 local function OnQuestAccepted(questID)
     local services = JustQuest.Core.GetModule("Services")
-    local safety = JustQuest.Core.GetModule("SafetyEngine")
-    
     local questEngine = JustQuest.Core.GetModule("QuestEngine")
-    -- Read before OnQuestAcceptedSuccess, which clears the match. Only the quest JustQuest
-    -- is accepting ends its step: a bonus objective or world quest picked up mid-conversation
-    -- forced IDLE under a running step and reset the gossip chain's loop guard.
+    -- Read before OnQuestAcceptedSuccess, which clears the match. Only the quest JustQuest is
+    -- accepting resets the gossip chain's loop guard, not a bonus objective picked up on the way.
+    -- The state is left alone: OnQuestDetail ended the step when it accepted, so any step
+    -- running now is the next quest's, and ending that one picked the quest twice.
     local ours = questEngine and questEngine.IsAcceptingQuest and questEngine.IsAcceptingQuest(questID)
     if questEngine and questEngine.OnQuestAcceptedSuccess then
         questEngine.OnQuestAcceptedSuccess(questID)
     end
     
     if ours then
-        if safety then
-            safety.SetState("IDLE", "quest_accepted")
-        end
         -- Reset gossip chain depth so the next gossip pass starts fresh
         local gossipEngine = JustQuest.Core.GetModule("GossipEngine")
         if gossipEngine and gossipEngine.ResetChainState then
@@ -190,7 +186,9 @@ local function OnQuestAccepted(questID)
     -- QUEST_ACCEPTED also fires for quests picked up elsewhere (area/bonus objectives,
     -- world quests on entering their zone); closing on any of those shut whatever quest
     -- window happened to be open - including one the player was reading.
-    if QuestFrame and QuestFrame:IsShown() and GetQuestID and GetQuestID() == questID
+    -- The offer page only: the NPC's quest list and the reward page use the same frame, and can
+    -- be up already with GetQuestID still naming the quest just accepted.
+    if QuestFrameDetailPanel and QuestFrameDetailPanel:IsShown() and GetQuestID and GetQuestID() == questID
        and services and services.ShouldAutomate() then
         services.SafeCall(CloseQuest)
     end
@@ -201,7 +199,7 @@ local function OnQuestAccepted(questID)
     -- made the next NPC you talked to hold its gossip (and its empty page) for the
     -- follow-up window, waiting on a quest that was never coming from them.
     if services and services.DialogClosedFor and services.DialogClosedFor() < 1.0 then
-        JustQuest._lastProgressTime = GetTime()
+        services.NoteProgress()
     end
     if services and services.Debug then
         services.Debug("Core", string.format("OnQuestAccepted: updated _lastProcessingTime=%.3f", JustQuest._lastProcessingTime))
@@ -217,7 +215,24 @@ local function OnQuestAccepted(questID)
 end
 
 local function OnQuestTurnedIn(questID)
-    JustQuest._lastProgressTime = GetTime()  -- the follow-up may still be on its way
+    local services = JustQuest.Core.GetModule("Services")
+    -- The follow-up may still be on its way - from a conversation. A quest that finishes in the
+    -- field has no NPC to wait for, and held the next one talked to. The server can confirm well
+    -- after the window closed, so a quest whose reward window was just up counts either way.
+    if services and JustQuest._rewardQuestID == questID and JustQuest._rewardNPC then
+        services.NoteProgress(JustQuest._rewardNPC)
+    elseif services and services.DialogClosedFor and services.DialogClosedFor() < 1.0 then
+        services.NoteProgress()
+    end
+    -- A quest finishing in the field must not end the step running for another one, nor drop the
+    -- reward it is waiting on. With no step running there is nothing to protect.
+    local safety = JustQuest.Core.GetModule("SafetyEngine")
+    local endsStep = JustQuest._rewardQuestID == questID or (safety and not safety.IsBusy())
+    if JustQuest._rewardQuestID == questID then
+        JustQuest._rewardQuestID, JustQuest._rewardNPC = nil, nil
+        -- Its "did the turn-in land?" check would otherwise fire under the next quest's step.
+        if services and services.CancelScheduled then services.CancelScheduled("reward_select_fallback") end
+    end
     local questEngine = JustQuest.Core.GetModule("QuestEngine")
     if questEngine and questEngine.OnQuestTurnedInSuccess then
         questEngine.OnQuestTurnedInSuccess(questID)
@@ -225,7 +240,7 @@ local function OnQuestTurnedIn(questID)
 
     -- Reset reward flag in case a prior crash left it stuck
     local rewardEngine = JustQuest.Core.GetModule("RewardEngine")
-    if rewardEngine and rewardEngine.ResetProcessingFlag then
+    if endsStep and rewardEngine and rewardEngine.ResetProcessingFlag then
         rewardEngine.ResetProcessingFlag()
     end
 
@@ -238,13 +253,13 @@ local function OnQuestTurnedIn(questID)
     end
 
     -- Chain summary: a quest was turned in (no-op unless the option is on).
-    local services = JustQuest.Core.GetModule("Services")
     if services and services.NoteAutomation then
         services.NoteAutomation("turnedIn")
     end
 
-    local safety = JustQuest.Core.GetModule("SafetyEngine")
-    if safety then
+    -- The currency prompt is waiting on another quest than this one (its own window closes
+    -- before the turn-in lands): ending that wait made its Turn In do nothing.
+    if endsStep and safety and not safety.IsWaitingOnPlayer() then
         safety.EndProcessing("quest_turned_in", true)
     end
 end
@@ -395,11 +410,14 @@ end
 -- transitioning desyncs the client and force-disconnects, so cancel every
 -- pending automation action and go idle. Automation resumes on the next real
 -- quest/gossip event once the control state ends.
+-- The bar events say only that a bar changed, also when it ends or was never the player's, so
+-- those stand down only while one is really up. Boarding a vehicle always does.
 local function OnControlStateEnter(unit)
     -- UNIT_ENTERED_VEHICLE passes a unit; override/possess-bar events pass none.
     if unit ~= nil and unit ~= "player" then return end
 
     local services = JustQuest.Core.GetModule("Services")
+    if unit == nil and services and not services.InSpecialControlState() then return end
     if services then
         if services.CancelAutomationTimers then services.CancelAutomationTimers() end
         if services.RestoreAutomationFrames then services.RestoreAutomationFrames() end
@@ -538,14 +556,60 @@ local function DispatchToModule(moduleName, methodName, ...)
 end
 
 -- ============================================================
+-- Quest windows behind a popup
+-- ============================================================
+-- A quest window is answered on its event, and that event comes once. With a party invite, a
+-- summon or a vendor window up at that moment the answer was refused and never asked for
+-- again. So the look is repeated until the screen clears, for as long as the same window shows
+-- the same quest. Every gate runs again when it does, and no popup is ever answered.
+local BLOCKED_RETRY = 0.25
+
+local function RetryPanel(event, questID)
+    local services = _coreServices
+    services.ScheduleOnce("paced_" .. event, BLOCKED_RETRY, function()
+        local panel = _G[PACED_EVENTS[event]]
+        if not (panel and panel:IsShown()) or GetQuestID() ~= questID then return end
+        if services.IsPlayerDecisionOpen() then return end
+        -- The player picked a reward by hand meanwhile: the hand-in is theirs.
+        local info = _G.QuestInfoFrame
+        if event == "QUEST_COMPLETE" and info and (info.itemChoice or 0) > 0 then return end
+        if services.IsBlockedForNow() then return RetryPanel(event, questID) end
+        DispatchToModule(EVENT_DISPATCH[event][1], EVENT_DISPATCH[event][2])
+    end)
+end
+
+local function AnswerPanel(event)
+    local services = _coreServices
+    local blocked = services and services.IsBlockedForNow and services.IsBlockedForNow()
+    DispatchToModule(EVENT_DISPATCH[event][1], EVENT_DISPATCH[event][2])
+    if blocked then RetryPanel(event, GetQuestID and GetQuestID()) end
+end
+
+-- ============================================================
 -- Main Event Handler
 -- ============================================================
 
 eventFrame:SetScript("OnEvent", function(self, event, ...)
+    -- Before the gates: the server answered the pick even when the window is left to the player.
+    if PACED_EVENTS[event] then
+        local questEngine = JustQuest.Core.GetModule("QuestEngine")
+        if questEngine and questEngine.NoteWindowOpened then questEngine.NoteWindowOpened() end
+    end
+
     if not ShouldProcessEvent(event) then
         return
     end
     
+    if (DIALOG_OPEN_EVENTS[event] or PACED_EVENTS[event]) and _coreServices then
+        JustQuest._dialogNPC = _coreServices.SafeCall(UnitGUID, "npc")
+        if event == "QUEST_DETAIL" then
+            local questEngine = JustQuest.Core.GetModule("QuestEngine")
+            if questEngine and questEngine.NoteOffer then questEngine.NoteOffer() end
+        elseif event == "QUEST_COMPLETE" then
+            JustQuest._rewardQuestID, JustQuest._rewardNPC = GetQuestID and GetQuestID(), JustQuest._dialogNPC
+        end
+    end
+
     if HandleSpecialEvent(event, ...) then
         return
     end
@@ -577,11 +641,12 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
             services.ScheduleOnce("paced_" .. event, wait, function()
                 local panel = _G[panelName]
                 if panel and not panel:IsShown() then return end
-                DispatchToModule(moduleName, methodName)
+                AnswerPanel(event)
             end)
             return
         end
     end
+    if panelName then return AnswerPanel(event) end
 
     DispatchToModule(moduleName, methodName, ...)
 end)

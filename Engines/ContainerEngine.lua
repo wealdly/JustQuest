@@ -511,6 +511,10 @@ local lastQuestScan = 0
 -- bag updates arrive in bursts while looting. Index by bag/slot change if it ever shows up.
 local QUEST_SCAN_INTERVAL = 1.0
 
+-- How long an NPC's window must have been closed: less can be the gap before its next one.
+local DIALOG_SETTLE = 1.0
+local DIALOG_RECHECK = 0.5
+
 local function StartBagQuest()
     local config = GetConfig()
     if not (config and config.Get(nil, "enabled")) then return end
@@ -525,8 +529,13 @@ local function StartBagQuest()
     if not (safety and safety.IsState("IDLE")) then return end
     local services = GetServices()
     if not (services and services.ValidateAutomationPreconditions()) then return end
-    -- Never over an open dialog: the quest window this opens would replace the conversation.
-    if services.IsInteractionFrameOpen() then return end
+    -- Never over a conversation: the quest window this opens would replace it. Look again once
+    -- it is over, or the item would wait for the periodic scan.
+    if services.IsInteractionFrameOpen() or services.DialogClosedFor() < DIALOG_SETTLE
+       or services.IsDialogContinuing() then
+        services.ScheduleOnce("bag_quest_scan", DIALOG_RECHECK, function() pcall(StartBagQuest) end)
+        return
+    end
     local questEngine = JustQuest.Core.GetModule("QuestEngine")
     if not (questEngine and questEngine.GetActionableQuests) then return end
     local wait = QUEST_SCAN_INTERVAL - (GetTime() - lastQuestScan)

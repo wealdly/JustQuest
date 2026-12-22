@@ -278,13 +278,15 @@ end)
 Test("a cancelled greeting poll does not block the next greeting", function()
     local c = Context()
     c.env.QuestFrameGreetingPanel = { IsVisible = function() return true end }
+    c.env.GossipFrame = { IsShown = function() return false end }  -- a greeting has no gossip window
     c.safety.EndProcessing("test")
     c.quest.ProcessLegacyQuestGreeting()
     c.services.CancelAutomationTimers()
     c.now = c.now + 10
     c.quest.ProcessLegacyQuestGreeting()
     c.active = { { questID = 1, title = "Q1", isComplete = true } }
-    c:Advance(1)
+    c:Advance(1)  -- the poll sees the list
+    c:Advance(1)  -- and the dispatcher reads it
     Equal(c.calls.select[1], 1)
 end)
 
