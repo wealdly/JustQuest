@@ -63,11 +63,22 @@ in place. On branch `merge/forever`: `pre-merge/retail-wip` (Retail WIP), `pre-m
 - Forever can open the reward panel without its choices, or with only some. Recorded in game: 4 of about
   50 multi-choice panels came up with 0, one stayed that way for 6 s with no `QUEST_ITEM_UPDATE`, and
   opening it again listed them all. The quest log usually has the full count, but once after a
-  `/reload` it didn't either. A claim on 0 is refused by the server (the window just closes); a
+  `/reload` it didn't either. A claim on 0 is refused by the server: the window closes and chat
+  says "You don't meet the requirements for that quest" (matched to two recorded claims by time, both
+  quests taken before the last `/reload`). One refused that way is not sent again
+  (`hand_in_refused`), and with 0 everywhere `HaveQuestRewardData` is waited for up to a second first
+  (unverified whether it reports ordinary quests on Forever). A
   claim on 1 would be final, so a lone choice is never claimed on Forever
   (`single_choice_unconfirmed`; none of 549 recorded quest windows had exactly 1). Asking the game for
   the panel again is JustFix's job (`Fixes/QuestChoices.lua`, `CompleteQuest()`); JustQuest starts
   over on the new `QUEST_COMPLETE`.
+- A hand-in without bag room is refused on Forever too: `UI_ERROR_MESSAGE` "Inventory is full.", chat
+  "<quest> failed: Inventory is full.", and the window closes (recorded 3 times for quest 182). One
+  that is certain to be refused is kept back on the open page (`bags_full`) and sent on a
+  `BAG_UPDATE_DELAYED` that finds room. "Certain" leaves out rewards that may join a stack or a
+  special bag, and quests that take items (whether those free their slots first is not known): these are
+  sent once, and after a refusal only again with more free slots in any bag, or another number of the rewards owned,
+  than there were. Pressing a modifier hands a held page to the player, as for any pending step.
 - Gear rewards wait, up to the same second, for the item data of what is worn (it can still be loading after
   login); without it JustGear answers "item data unavailable".
 - Required quest-loot containers (`containers.openQuestLoot`, default on).

@@ -803,6 +803,14 @@ cancels the step at that moment loses it unless something asks again:
 - Tracker popups wait on the `tracker_popups` timer, which is deliberately not in
   `AUTOMATION_TIMERS`: the dialog closing is what they wait for.
 
+Once the window is closed an addon cannot reopen the NPC, so `QuestEngine.WatchForFollowUp` only
+hints at a new quest within 20 yards, for 5s after a turn-in or an accept made in a conversation.
+After an accept it leaves out quests on offer before it (every hub has some beside you). It reads
+`C_QuestLine.GetAvailableQuestLines`; whether that lists quests outside quest lines on Forever is
+unverified. The list loads on request (`RequestQuestLinesForMap`), so it is asked for as quest
+windows open; if it is still empty at the accept, the first list to arrive counts as old, and a
+quest already in it gets no hint.
+
 The hold after a turn-in belongs to one NPC (`Services.NoteProgress` / `IsFollowUpExpected`).
 Offline coverage: `Tests/MissedSteps.lua`.
 
