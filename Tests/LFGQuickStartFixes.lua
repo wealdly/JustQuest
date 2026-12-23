@@ -37,12 +37,12 @@ end
 
 local function Context(opts)
     opts = opts or {}
-    local c = { now = 0, timers = {}, frames = {}, left = 0, combat = false, activeEntry = false, leaves = 0 }
+    local c = { now = 0, timers = {}, frames = {}, left = 0, combat = false, activeEntry = false, leaves = 0, logs = {} }
     local e = setmetatable({}, { __index = _G })
     e._G = e
     e.UIParent = NewFrame("UIParent")
     e.GameTooltip = NewFrame("GameTooltip")
-    e.Enum = { LFGEntryGeneralPlaystyle = { Learning = 1 } }
+    e.Enum = opts.noPlaystyles and {} or { LFGEntryGeneralPlaystyle = { Learning = 1 } }
     e.CreateFrame = function(_, name)
         local f = NewFrame(name)
         table.insert(c.frames, f)
@@ -76,7 +76,7 @@ local function Context(opts)
     e.PVEFrame_ShowFrame = function() e.PVEFrame:Show() end
     e.LFGListCategorySelection_SelectCategory = function() end
     e.LFGListEntryCreation_Show = function(ec) ec.Name:SetFocus() end
-    e.LFGListEntryCreation_OnPlayStyleSelectedInternal = function() end
+    e.LFGListEntryCreation_OnPlayStyleSelectedInternal = function(_, style) c.playstyle = style or "none" end
     e.LFGListEntryCreation_UpdateValidState = function() end
     e.C_LFGList = { HasActiveEntryInfo = function() return c.activeEntry end }
     e.C_PartyInfo = { LeaveParty = function() c.left = c.left + 1 end }
@@ -84,7 +84,7 @@ local function Context(opts)
 
     local timers = {}
     local services = {
-        Debug = function() end,
+        Debug = function(_, text) c.logs[#c.logs + 1] = text end,
         IsAutomationEnabled = function() return true end,
         LeaveInstance = function() c.leaves = c.leaves + 1 return false, "solo" end,
         IsUnfinishedDelve = function() return opts.unfinishedDelve == true end,
@@ -110,6 +110,7 @@ local function Context(opts)
     local module
     local ns = { Core = {
         RegisterModule = function(_, m) module = m end,
+        RegisterEvent = function(frame, event) frame:RegisterEvent(event) return true end,
         GetModule = function(n) return (n == "Services" and services) or (n == "Config" and config) or nil end,
     } }
     local chunk = assert(loadfile(root .. "\\Interface\\LFGQuickStart.lua"))
@@ -215,6 +216,34 @@ Test("listing that goes up still leaves the party once", function()
     c:Advance(30)
     assert(c.left == 1, "expected exactly one LeaveParty, got " .. c.left)
     AssertRestored(c)
+end)
+
+Test("without the playstyle enum the exit still lists and leaves", function()
+    local c = Context({ listingAccepted = true })
+    c:Down()
+    assert(c.playstyle == 1, "the playstyle is set when the client has it")
+    c = Context({ listingAccepted = true, noPlaystyles = true })
+    c:Down()
+    assert(c.playstyle == nil, "no playstyle call without a value")
+    assert(table.concat(c.logs, "\n"):find("Playstyle unavailable", 1, true), "the skipped step is logged")
+    c:Up()
+    c.activeEntry = true
+    c:Fire("LFG_LIST_ACTIVE_ENTRY_UPDATE")
+    c:Advance(1)
+    assert(c.left == 1, "expected exactly one LeaveParty, got " .. c.left)
+end)
+
+Test("a second click that fails to open leaves the first click's listing armed", function()
+    local c = Context({ listingAccepted = true })
+    c:Down()
+    c:Up()
+    c.env.PVEFrame_ShowFrame = function() error("cannot open") end
+    c:Down()
+    AssertRestored(c)
+    c.activeEntry = true
+    c:Fire("LFG_LIST_ACTIVE_ENTRY_UPDATE")
+    c:Advance(1)
+    assert(c.left == 1, "expected exactly one LeaveParty, got " .. c.left)
 end)
 
 Test("unfinished delve stops with a message and opens no leave path", function()

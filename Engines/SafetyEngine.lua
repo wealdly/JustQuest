@@ -15,7 +15,6 @@ local wipe = wipe
 
 local state = "IDLE"
 local stateReason = nil
-local stateStartTime = GetTime()
 
 -- Option IDs already auto-selected for the CURRENT npc interaction (loop prevention).
 -- Auto-selecting the exact same option twice is never legitimate automation - it means
@@ -49,10 +48,9 @@ function SafetyEngine.SetState(newState, reason)
 
     if oldState ~= newState then
         local services = GetServices()
-        if services and services.Debug then
+        if services then
             services.Debug("State", string.format("%s -> %s (%s)", oldState, newState, reason or ""))
         end
-        stateStartTime = GetTime()
 
         -- Arm the cursor indicator on the way into BUSY. Nothing disarms it here: a chain
         -- blips through IDLE between steps far faster than the arming delay, so cancelling
@@ -62,14 +60,6 @@ function SafetyEngine.SetState(newState, reason)
         if newState == "BUSY" then
             local indicator = JustQuest.Core.GetModule("AutomationIndicator")
             if indicator and indicator.Show then indicator.Show() end
-        end
-
-        -- Trigger container processing when automation completes
-        if newState == "IDLE" and oldState == "BUSY" then
-            local containerEngine = JustQuest.Core.GetModule("ContainerEngine")
-            if containerEngine and containerEngine.OnAutomationComplete then
-                containerEngine.OnAutomationComplete()
-            end
         end
     end
 
@@ -88,10 +78,6 @@ end
 -- An open-ended wait on the player (the currency-spend prompt): no watchdog may time it out.
 function SafetyEngine.IsWaitingOnPlayer()
     return stateReason == "waiting_currency_prompt"
-end
-
-function SafetyEngine.GetStateTime()
-    return GetTime() - stateStartTime
 end
 
 function SafetyEngine.IsBusy()
@@ -154,12 +140,7 @@ function SafetyEngine.Initialize()
 
     -- Periodic stuck-state recovery
     if services and services.ScheduleRepeating then
-        -- 0.5s, not 1s. Both the backup frame reveal and stall recovery only happen on
-        -- this tick, so the tick interval is added to each of their thresholds as jitter:
-        -- at 1Hz a frame that should reveal at 0.75s could stay invisible until 1.75s,
-        -- which is the "it's stuck, walk away to clear it" window. Halving the tick
-        -- halves that tail. The body is a handful of comparisons that early-out when
-        -- IDLE with no frame open, so the extra wakeups cost nothing measurable.
+        -- The tick is added to both thresholds below as delay, so keep it short.
         services.ScheduleRepeating("safety_stuck_state_recovery", 0.5, function()
             -- The currency-spend prompt is a deliberate, open-ended wait on the
             -- player; its popup is the interaction surface, so never time it out.
@@ -188,10 +169,8 @@ function SafetyEngine.Initialize()
             -- still open (the "stuck at turn-in" case: a missed QUEST_COMPLETE/
             -- QUEST_TURNED_IN). Repump so the still-open frame is re-processed.
             if (not frameOpen and timeSinceActivity > 1.0) or timeSinceActivity > timeout then
-                if services.Debug then
-                    services.Debug("Safety", string.format("Periodic recovery: BUSY %s (%.1fs idle, frame=%s)",
-                        stateReason or "?", timeSinceActivity, frameOpen and "open" or "closed"))
-                end
+                DebugSafety(string.format("Periodic recovery: BUSY %s (%.1fs idle, frame=%s)",
+                    stateReason or "?", timeSinceActivity, frameOpen and "open" or "closed"))
                 SafetyEngine.EndProcessing("periodic_stuck_recovery", true)
             end
         end)
@@ -314,6 +293,14 @@ function SafetyEngine.NoteFlagsForPvP(questID, flags)
     flagsForPvP[questID] = flags or nil
 end
 
+-- acceptEscort is not here: no API tells an escort quest, so it covers only shared quests.
+local QUEST_TYPE_SETTING = {
+    repeatable = "acceptRepeatable",
+    world = "acceptRepeatable",
+    pvp = "acceptPvP",
+    profession = "acceptTrade",
+}
+
 function SafetyEngine.ShouldAcceptQuest(questID, frequency)
     local config = GetConfig()
     local services = GetServices()
@@ -339,28 +326,13 @@ function SafetyEngine.ShouldAcceptQuest(questID, frequency)
     local gameData = GetGameData()
     local questType = gameData and gameData.GetQuestType(questID) or "normal"
 
-    local configMap = {
-        daily = "acceptRepeatable",
-        weekly = "acceptRepeatable",
-        world = "acceptRepeatable",
-        pvp = "acceptPvP",
-        escort = "acceptEscort",
-        profession = "acceptTrade",
-    }
-
-    local configKey = configMap[questType]
+    local configKey = QUEST_TYPE_SETTING[questType]
     if configKey then
         return config.Get("quest", configKey)
     end
 
-    -- Only block if frequency indicates an actual repeatable (daily/weekly).
-    -- C_GossipInfo sets frequency on ALL quests - normal quests get
-    -- Enum.QuestFrequency.Default (non-nil), so a bare truthy check blocks everything.
-    if frequency and not config.Get("quest", "acceptRepeatable") then
-        local defaultFreq = Enum and Enum.QuestFrequency and Enum.QuestFrequency.Default
-        if defaultFreq == nil or frequency ~= defaultFreq then
-            return false
-        end
+    if services.IsRepeatableFrequency(frequency) and not config.Get("quest", "acceptRepeatable") then
+        return false
     end
 
     return true
@@ -368,7 +340,7 @@ end
 
 -- Gate for TURNING IN / auto-completing an already-accepted quest (auto-quest
 -- "click here to complete" popups and QUEST_AUTOCOMPLETE). Unlike ShouldAcceptQuest,
--- this must NOT apply accept-type policy (PvP/escort/repeatable prefs decide what to
+-- this must NOT apply accept-type policy (PvP/trade/repeatable prefs decide what to
 -- ACCEPT, not what to hand in) - a quest already in the log should complete unless the
 -- player explicitly blocklisted it. Gating turn-in on accept policy is why some push
 -- quests sat stuck at "click here to complete".
@@ -398,12 +370,8 @@ function SafetyEngine.BeginProcessing(reason)
 
     if state ~= "IDLE" then
         local timeout = JustQuest.Constants.TIMING.AUTO_RECOVERY_TIMEOUT
-        -- Measure the gap since the last automation STEP, not since the chain first went
-        -- BUSY. stateStartTime only moves on an actual state change, so a BUSY->BUSY
-        -- step (accepting -> completing -> reward) never refreshed it: any chain running
-        -- longer than the timeout in total got force-IDLEd and became re-entrant, even
-        -- while it was progressing normally. CanProcess and the periodic recovery both
-        -- already use _lastProcessingTime; this was the odd one out.
+        -- Since the last step, not since BUSY began: a chain can run longer than the timeout
+        -- in total.
         if (GetTime() - (JustQuest._lastProcessingTime or 0)) > timeout then
             SafetyEngine.SetState("IDLE", "auto_recovery")
         else
@@ -446,7 +414,7 @@ function SafetyEngine.EndProcessing(reason, shouldRepump)
     if not InCombatLockdown() then
         local containerEngine = JustQuest.Core.GetModule("ContainerEngine")
         if containerEngine and services and services.ScheduleOnce then
-            local scanDelay = services.GetTiming and services.GetTiming("CONTAINER_SCAN_AFTER_AUTOMATION", 0.25) or 0.25
+            local scanDelay = JustQuest.Constants.TIMING.CONTAINER_SCAN_AFTER_AUTOMATION
             services.ScheduleOnce("container_scan_after_automation_safety", scanDelay, function()
                 if containerEngine.OnBagUpdateDelayed then
                     containerEngine.OnBagUpdateDelayed()
@@ -457,7 +425,7 @@ function SafetyEngine.EndProcessing(reason, shouldRepump)
 
     -- Schedule content repump only when explicitly requested
     if shouldRepump and services and services.ScheduleContentCheck then
-        local repumpDelay = services.GetTiming and services.GetTiming("REINTERACT_AFTER_TURNIN", 0.15) or 0.15
+        local repumpDelay = JustQuest.Constants.TIMING.REINTERACT_AFTER_TURNIN
         services.ScheduleContentCheck(repumpDelay, "safety_end_processing")
     end
 end

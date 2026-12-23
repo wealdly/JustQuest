@@ -19,8 +19,9 @@
 --   9. Quest-starting bag items: bound only, filtered, once per session, never over a dialog.
 --  10. Follow-up cue: only for a quest we'd take, within reach, with no dialog open.
 --
--- Run from the addon root (matching the syntax checker's interpreter):
---     python -c "import lupa.lua54 as l; l.LuaRuntime().execute(open('tools/dialog_gate_check.lua', encoding='utf-8').read())"
+-- Run in Lua 5.1: loadfile(thisFile)(justQuestRoot).
+local root = ...
+assert(root, "Pass the JustQuest addon root")
 
 local failures = 0
 local function check(name, got, want)
@@ -37,7 +38,7 @@ local shift = false
 IsShiftKeyDown = function() return shift end
 IsControlKeyDown = function() return false end
 IsAltKeyDown = function() return false end
-LibStub = function() return {} end
+LibStub = function() return { Embed = function() end } end
 StaticPopupDialogs = {}
 Enum = { QuestFrequency = { Default = 0, Daily = 1 } }
 
@@ -57,11 +58,12 @@ local modules = {
     Config = { Get = function(_, key) return settings[key] end },
     SafetyEngine = { ShouldAcceptQuest = function(questID) return questID ~= 6 end },  -- 6 = type off
 }
-local ns = { Database = { BLOCKED_QUESTS = {} }, Constants = { TIMING = { DIALOG_ANSWER_WAIT = 0.2, DIALOG_REPLY_WAIT = 1.0 }, COLORS = { EMPHASIS = "|cffffd100" } } }
+local ns = { Database = { BLOCKED_QUESTS = {} } }
 ns.Core = {
     RegisterModule = function(name, m) modules[name] = m end,
     GetModule = function(name) return modules[name] end,
     ModuleGetter = function(name) return function() return modules[name] end end,
+    RegisterEvent = function(frame, event) frame:RegisterEvent(event) return true end,
 }
 
 local inLog, flaggedDone = { [3] = true }, { [5] = true, [7] = true }
@@ -77,10 +79,9 @@ C_GossipInfo = {
 }
 
 local function Load(path)
-    local f = assert(io.open(path, "r"))
-    local src = f:read("a"); f:close()
-    assert(load(src, "@" .. path))("JustQuest", ns)
+    assert(loadfile(root .. "/" .. path))("JustQuest", ns)
 end
+Load("Core/Constants.lua")
 Load("Services/Services.lua")
 Load("Engines/QuestEngine.lua")
 local Services, QuestEngine = modules.Services, modules.QuestEngine
@@ -150,7 +151,6 @@ shift = false
 
 -- ---------------------------------------------------------------- 3. content dispatcher
 -- Fake clock + timer queue standing in for AceTimer.
-unpack = unpack or table.unpack
 local timers = {}
 Services.ScheduleTimer = function(_, fn, delay)
     local t = { at = now + delay, fn = fn }
@@ -186,8 +186,8 @@ QuestEngine.OnGossipShow = function() dispatches = dispatches + 1; return handle
 now = now + 5; GossipFrame:Show()
 
 -- Earliest wins: the server's ready-now pass must not be pushed out by a later, slower request.
-Services.CoalescedGossipPass("gossip_show", 0.05)
-Services.PumpQuestCheck("lifecycle", 0.15)
+Services.ScheduleContentCheck(0.05, "coalesced_gossip_show")
+Services.ScheduleContentCheck(0.15, "lifecycle")
 advance(0.06)
 check("earlier pending pass is not pushed back", dispatches, 1)
 advance(20); dispatches = 0
@@ -204,13 +204,13 @@ advance(20); dispatches = 0
 
 -- An event merged into a seeded check is unjudged content: it must be looked at.
 Services.ScheduleContentCheck(0.15, "after_gossip_selection", Services.ContentFingerprint())
-Services.CoalescedGossipPass("gossip_show", 0.2)  -- GOSSIP_SHOW with the same counts
+Services.ScheduleContentCheck(0.2, "coalesced_gossip_show")  -- GOSSIP_SHOW with the same counts
 advance(0.3)
 check("event merged into a seeded check still dispatches", dispatches, 1)
 advance(20); dispatches = 0
 
 -- Rides out the gap between the quest frame closing and the NPC's next menu.
-Services.PumpQuestCheck("post_turn_in", 0.15)
+Services.ScheduleContentCheck(0.15, "post_turn_in")
 advance(0.2); dispatches = 0
 GossipFrame:Hide()
 advance(0.3)                                     -- inside the gap, nothing open
@@ -220,7 +220,7 @@ check("poll survives the frame transition gap", dispatches >= 1, true)
 advance(20); dispatches = 0
 
 -- ...but a conversation that really ended stops the poll.
-Services.PumpQuestCheck("post_turn_in", 0.15)
+Services.ScheduleContentCheck(0.15, "post_turn_in")
 advance(0.2); GossipFrame:Hide(); advance(1.0)
 local before = dispatches
 options[#options + 1] = {}; GossipFrame:Show(); advance(0.5)
@@ -247,7 +247,7 @@ advance(20); dispatches = 0
 
 -- Long after any progress, an empty page is there to read.
 rawAvailable = {}
-Services.CoalescedGossipPass("gossip_show", 0.05)
+Services.ScheduleContentCheck(0.05, "coalesced_gossip_show")
 advance(0.3)
 check("empty page stays open once no follow-up is expected", closes, 0)
 advance(20)
@@ -373,7 +373,6 @@ settings.acceptQuestItems = true
 choiceInfo = nil; advance(20)
 
 -- ---------------------------------------------------------------- 9. quest-starting items in bags
-ns.Constants.TIMING.CONTAINER_THROTTLE = 0.5
 Load("Engines/ContainerEngine.lua")
 local CE = modules.ContainerEngine
 local bag, used = {}, {}

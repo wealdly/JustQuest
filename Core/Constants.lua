@@ -16,8 +16,7 @@ JustQuest.Constants.IS_FOREVER = WOW_PROJECT_CAMELOT ~= nil and WOW_PROJECT_ID =
 JustQuest.Constants.QUEST_TAGS = {
     PVP = 41,           -- Enum.QuestTag.PvP: static PVP quests (battleground, honor, etc.)
     PVP_WORLD_TYPE = 3, -- Enum.QuestTagType.PvP: PVP world quest type (worldQuestType field)
-    HEROIC = 85,        -- Enum.QuestTag.Heroic: formerly misnamed ESCORT; 85 is Heroic, not Escort
-}
+}  -- 85 is Enum.QuestTag.Heroic, not escort
 
 -- Where a bow, gun, crossbow or wand is worn. Retail removed the ranged slot (MoP): a ranged
 -- weapon is a main-hand weapon there, and slot 18 is always empty — so comparing against it read
@@ -53,22 +52,16 @@ if JustQuest.Constants.IS_FOREVER then
     JustQuest.Constants.EQUIPMENT_SLOTS.INVTYPE_RELIC  = RANGED_SLOT
 end
 
--- GetItemInfo return value 14 (Enum.ItemBind; 5 and 6 are unused)
+-- GetItemInfo return value 14 (Enum.ItemBind)
 JustQuest.Constants.BIND_TYPES = {
-    NONE = 0,
-    PICKUP = 1,
     EQUIP = 2,   -- BoE — has auction house value
-    USE = 3,
     QUEST = 4,
-    ACCOUNT = 7,               -- bound to the WoW account
-    WARBAND = 8,               -- Warbound (Battle.net account)
     WARBAND_UNTIL_EQUIP = 9,   -- Warbound until equipped: tradeable across the warband until worn
 }
 
 -- Enum.ItemClass values (locale-independent, from ItemConstantsDocumentation)
 JustQuest.Constants.ITEM_CLASS = {
     CONSUMABLE    = 0,
-    CONTAINER     = 1,
     WEAPON        = 2,
     ARMOR         = 4,
     TRADEGOODS    = 7,
@@ -89,10 +82,8 @@ JustQuest.Constants.WEAPON_SUBCLASS = {
 
 -- Enum.ItemMiscellaneousSubclass values
 JustQuest.Constants.ITEM_MISC_SUBCLASS = {
-    JUNK            = 0,
-    COMPANION_PET   = 2,
-    MOUNT           = 5,
-    MOUNT_EQUIPMENT = 6,
+    COMPANION_PET = 2,
+    MOUNT         = 5,
 }
 
 -- ============================================================
@@ -116,9 +107,10 @@ JustQuest.Constants.TIMING = {
     -- Event-driven dispatch. GOSSIP_SHOW / GOSSIP_OPTIONS_REFRESHED /
     -- QUEST_GREETING mean the server has ALREADY delivered the menu, so there is no
     -- round-trip left to wait for — this only has to clear the same-frame event storm
-    -- and let coalescing settle: a frame or so, since every pick waits it out in full. The post-action pumps below are a different problem and
-    -- keep their longer delay. Anything still not ready is covered by the backoff poll
-    -- in Services (DispatchTick), which retries to RE_PUMP_TOTAL_TIME.
+    -- and let coalescing settle: a frame or so, since every pick waits it out in full. The
+    -- post-action pumps below are a different problem and keep their longer delay. Anything
+    -- still not ready is covered by the backoff poll in Services (DispatchTick), which
+    -- retries to RE_PUMP_TOTAL_TIME.
     GOSSIP_EVENT_DISPATCH = 0.02,
 
     -- Step delays
@@ -144,7 +136,7 @@ JustQuest.Constants.TIMING = {
     QUEST_PROCESSING_TIMEOUT = 3.0,
     AUTO_RECOVERY_TIMEOUT = 1.5,
     REINTERACT_QUEST_WINDOW = 0.5,
-    -- How long a menu whose option was just taken is left alone while its reply is on the way
+    -- How long a menu whose option was just taken is left alone while its reply is on the way.
     -- Only the server opening or refreshing a menu ends it sooner.
     MENU_REPLY_WAIT = 2.0,
     
@@ -163,7 +155,7 @@ JustQuest.Constants.TIMING = {
     RE_PUMP_MAX_DELAY = 0.3,
     -- While a quest/gossip window is open the next content is imminent, so the poll's
     -- backoff stops here instead: halves the worst-case lag for content that arrives
-    -- without an event of its own. Cost: one fingerprint (three list reads) per tick.
+    -- without an event of its own.
     RE_PUMP_OPEN_MAX_DELAY = 0.15,
     RE_PUMP_TOTAL_TIME = 3.5,
     -- After a turn-in / accept: keep watching the open dialog this long for the next quest
@@ -180,7 +172,6 @@ JustQuest.Constants.TIMING = {
 
 JustQuest.Constants.LIMITS = {
     CHAIN_DEPTH = 10,
-    MAX_RETRIES = 2,
     ITEM_LEVEL_BUFFER = 0,  -- reward must meet or exceed equipped ilvl to count as upgrade
     CONTAINER_MAX_RETRIES = 3,
 }
@@ -192,6 +183,8 @@ JustQuest.Constants.LIMITS = {
 -- Built-in gossip blacklist keywords. Kept out of DEFAULTS so AceDB never merges a saved list
 -- into this array (a removed keyword came back at the next login); the player's changes are
 -- stored as gossip.blacklistAdded / blacklistRemoved and Config.GetGossipBlacklist joins them.
+-- MigrateGossipBlacklist (Config.lua) decodes pre-4.0 saves by position in this array: before
+-- changing it, give the migration its own copy of the current list.
 JustQuest.Constants.GOSSIP_BLACKLIST_DEFAULTS = {
     -- Teleportation / portals (instant travel without confirmation)
     "teleport me",
@@ -213,7 +206,7 @@ JustQuest.Constants.GOSSIP_BLACKLIST_DEFAULTS = {
     -- something, at a difficulty you didn't pick. The delve difficulty picker
     -- gets a frame-level guard (Constants.INTERFERING_FRAMES) because it is a
     -- custom frame; these are plain gossip menus with the same consequence.
-    -- ponytail: matched by boss name, which is as locale-stable as gossip text
+    -- Known limit: matched by boss name, which is as locale-stable as gossip text
     -- gets. If a menu slips through, add its wording here — there is no
     -- server-side flag for "this option enters instanced content".
     "zekvir",
@@ -300,8 +293,7 @@ JustQuest.Constants.DEFAULTS = {
             exitGlowSeen = false,  -- glow the Exit button until first use, then stop
         },
         -- Timing and the gossip chain-depth limit are built in (TIMING, LIMITS.CHAIN_DEPTH).
-        -- Older versions saved advanced.timingMultiplier, advanced.chainDepth,
-        -- containers.throttleDelay and fastMode; nothing reads them now.
+        -- Do not delete old keys from saved profiles: siblings migrate from them (Documentation/API.md).
     },
     -- Account-wide, so a profile copy or reset never changes how the options panel looks.
     global = {
@@ -332,8 +324,8 @@ JustQuest.Constants.INTERFERING_FRAMES = {
     "PVPMatchScoreboard",
     "CommunitiesFrame",
     -- Picking a timeline changes which expansion's world you level in. Reached from a gossip
-    -- option whose wording none of the travel keywords below match, so the frame itself is
-    -- the reliable guard.
+    -- option whose wording none of the GOSSIP_BLACKLIST_DEFAULTS keywords match, so the frame
+    -- itself is the reliable guard.
     "ChromieTimeFrame",
     -- The delve difficulty picker is a gossip frame whose options ARE the tiers, and
     -- selecting one enters the delve. Traversing it the way we traverse a dialog menu
@@ -343,49 +335,21 @@ JustQuest.Constants.INTERFERING_FRAMES = {
 }
 
 -- ============================================================
--- Event Mapping
+-- Events that skip the standard gate
 -- ============================================================
-
-JustQuest.Constants.EVENTS = {
-    QUEST_DETAIL = "QUEST_DETAIL",
-    QUEST_PROGRESS = "QUEST_PROGRESS", 
-    QUEST_COMPLETE = "QUEST_COMPLETE",
-    QUEST_AUTOCOMPLETE = "QUEST_AUTOCOMPLETE",
-    QUEST_GREETING = "QUEST_GREETING",
-    QUEST_LOG_UPDATE = "QUEST_LOG_UPDATE",
-    QUEST_TURNED_IN = "QUEST_TURNED_IN",
-    QUEST_ACCEPTED = "QUEST_ACCEPTED",
-    QUEST_FINISHED = "QUEST_FINISHED",
-    QUEST_ACCEPT_CONFIRM = "QUEST_ACCEPT_CONFIRM",
-    QUEST_ITEM_UPDATE = "QUEST_ITEM_UPDATE",
-    QUEST_DATA_LOAD_RESULT = "QUEST_DATA_LOAD_RESULT",
-    
-    PLAYER_CHOICE_UPDATE = "PLAYER_CHOICE_UPDATE",
-    PLAYER_CHOICE_CLOSE = "PLAYER_CHOICE_CLOSE",
-    
-    GOSSIP_SHOW = "GOSSIP_SHOW",
-    GOSSIP_CLOSED = "GOSSIP_CLOSED",
-    GOSSIP_OPTIONS_REFRESHED = "GOSSIP_OPTIONS_REFRESHED",
-    
-    MODIFIER_STATE_CHANGED = "MODIFIER_STATE_CHANGED",
-    PLAYER_TARGET_CHANGED = "PLAYER_TARGET_CHANGED",
-    
-    CINEMATIC_START = "CINEMATIC_START",
-    PLAY_MOVIE = "PLAY_MOVIE"
-}
 
 JustQuest.Constants.BYPASS_SAFETY_EVENTS = {
     -- Quest lifecycle events — these fire while frames may already be closing
     -- or without any NPC interaction frame at all (popup quests, proximity triggers).
     -- Each handler performs its own CanAutomate() / safety gate internally.
-    [JustQuest.Constants.EVENTS.QUEST_DETAIL] = true,
-    [JustQuest.Constants.EVENTS.QUEST_PROGRESS] = true,
-    [JustQuest.Constants.EVENTS.QUEST_COMPLETE] = true,
-    [JustQuest.Constants.EVENTS.QUEST_AUTOCOMPLETE] = true,
-    [JustQuest.Constants.EVENTS.QUEST_FINISHED] = true,
-    [JustQuest.Constants.EVENTS.QUEST_ACCEPTED] = true,
-    [JustQuest.Constants.EVENTS.QUEST_TURNED_IN] = true,
-    [JustQuest.Constants.EVENTS.QUEST_LOG_UPDATE] = true,
+    QUEST_DETAIL = true,
+    QUEST_PROGRESS = true,
+    QUEST_COMPLETE = true,
+    QUEST_AUTOCOMPLETE = true,
+    QUEST_FINISHED = true,
+    QUEST_ACCEPTED = true,
+    QUEST_TURNED_IN = true,
+    QUEST_LOG_UPDATE = true,
     -- Teardown / recovery — the standard gate requires an interaction frame to be
     -- OPEN, which is exactly what these events report is no longer true (or has been
     -- replaced by a vendor/trainer frame). Gating them drops the only cleanup pass:
@@ -393,18 +357,18 @@ JustQuest.Constants.BYPASS_SAFETY_EVENTS = {
     -- nothing is auto-selectable, and a hidden frame is not restored, leaving an
     -- open-but-invisible frame that only walking out of range clears. Each handler is
     -- cleanup and self-gates before touching an in-flight chain.
-    [JustQuest.Constants.EVENTS.GOSSIP_CLOSED] = true,
-    [JustQuest.Constants.EVENTS.PLAYER_CHOICE_CLOSE] = true,
+    GOSSIP_CLOSED = true,
+    PLAYER_CHOICE_CLOSE = true,
     -- A party member's shared escort quest: no NPC frame is open and the game's own
     -- confirm popup is up, so the standard gate always refused it. Self-gates.
-    [JustQuest.Constants.EVENTS.QUEST_ACCEPT_CONFIRM] = true,
-    ["PLAYER_ENTERING_WORLD"] = true,
+    QUEST_ACCEPT_CONFIRM = true,
+    PLAYER_ENTERING_WORLD = true,
     -- Instant state management — must always fire
-    [JustQuest.Constants.EVENTS.MODIFIER_STATE_CHANGED] = true,
-    [JustQuest.Constants.EVENTS.PLAYER_TARGET_CHANGED] = true,
+    MODIFIER_STATE_CHANGED = true,
+    PLAYER_TARGET_CHANGED = true,
     -- Control-state entry (vehicle / possess / override action bar): must fire even
     -- while the vehicle UI is active so automation can stand down before it desyncs.
-    ["UNIT_ENTERED_VEHICLE"] = true,
-    ["UPDATE_OVERRIDE_ACTIONBAR"] = true,
-    ["UPDATE_POSSESS_BAR"] = true,
+    UNIT_ENTERED_VEHICLE = true,
+    UPDATE_OVERRIDE_ACTIONBAR = true,
+    UPDATE_POSSESS_BAR = true,
 }

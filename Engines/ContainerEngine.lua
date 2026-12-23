@@ -24,17 +24,16 @@ local leftWithLoot = {}  -- [containerKey] = stackCount the player closed the lo
 local lastBagUpdateTime = 0
 local bagUpdateCount = 0
 local isBagSortActive = false
-local expectedContainers = {}  -- Track containers we expect from quest rewards
+local expectedContainers = {}  -- [itemID] = when a quest reward promised it
 local requiredQuestLoot = {}
 
--- Cache config to avoid repeated lookups during bag iteration
+-- Read once at the start of each bag scan, so the loop does no config lookups.
 local configCache = {
     enabled = false,
     whitelist = {},
     blacklist = {},
     mode = "safe",
     openQuestLoot = false,
-    lastUpdate = 0,
 }
 
 local function UpdateConfigCache()
@@ -46,7 +45,6 @@ local function UpdateConfigCache()
     configCache.blacklist = config.Get("containers", "blacklist") or {}
     configCache.mode = config.Get("containers", "mode") or "safe"
     configCache.openQuestLoot = config.Get("containers", "openQuestLoot") == true
-    configCache.lastUpdate = GetTime()
 end
 
 local debugFunc
@@ -62,26 +60,45 @@ local function Debug(msg)
     debugFunc(msg)
 end
 
-local function RefreshRequiredQuestLoot()
-    wipe(requiredQuestLoot)
-    if not configCache.openQuestLoot or configCache.mode == "list" then return end
-    if not (Questie and Questie.API and Questie.API.isReady and QuestieLoader and LibQuestieDB
-            and LibQuestieDB.RequireContract and LibQuestieDB.Item and LibQuestieDB.Item.Get) then
-        Debug("Required quest-loot opening unavailable: Questie and QuestieDB must be ready")
-        return
-    end
-    local supported, reason = LibQuestieDB.RequireContract(4)
-    if not supported then
-        Debug("Required quest-loot opening unavailable: "..tostring(reason))
-        return
-    end
+local QUESTIEDB_CONTRACT = 4  -- the QuestieDB interface version this file was written for
 
+-- Returns QuestieDB, or nil and why. The LibQuestieDB global is being retired in favor of
+-- GetLibQuestieDB; copies of QuestieDB without the function still need the global.
+local function FindQuestDatabase()
+    if type(GetLibQuestieDB) == "function" then
+        return GetLibQuestieDB(QUESTIEDB_CONTRACT, ADDON_NAME)
+    end
+    if not (LibQuestieDB and LibQuestieDB.RequireContract) then return nil, "QuestieDB is not loaded" end
+    local supported, reason = LibQuestieDB.RequireContract(QUESTIEDB_CONTRACT)
+    if not supported then return nil, reason end
+    return LibQuestieDB
+end
+
+-- Whether required quest-loot opening has its quest data: "ready" and the database, or
+-- "loading" / "unavailable", nil and why. The settings page shows the state.
+function ContainerEngine.QuestLootSource()
+    local ok, state, db, reason = pcall(function()
+        if not (Questie and Questie.API and QuestieLoader) then
+            return "unavailable", nil, "Questie is not loaded"
+        end
+        local found, why = FindQuestDatabase()
+        if not (found and found.Item and found.Item.Get) then
+            return "unavailable", nil, why or "QuestieDB has no item data"
+        end
+        if not Questie.API.isReady then return "loading", nil, "Questie is still loading" end
+        return "ready", found
+    end)
+    if not ok then return "unavailable", nil, state end
+    return state, db, reason
+end
+
+local function ReadQuestLootSources(db)
     local activeQuests = QuestieLoader:ImportModule("ActiveQuests")
     local visited = {}
     local function AddSources(itemID)
         if visited[itemID] then return end
         visited[itemID] = true
-        for _, sourceID in ipairs(LibQuestieDB.Item.Get(itemID, "itemDrops") or {}) do
+        for _, sourceID in ipairs(db.Item.Get(itemID, "itemDrops") or {}) do
             requiredQuestLoot[sourceID] = true
             AddSources(sourceID)
         end
@@ -99,6 +116,22 @@ local function RefreshRequiredQuestLoot()
                 end
             end
         end
+    end
+end
+
+local function RefreshRequiredQuestLoot()
+    wipe(requiredQuestLoot)
+    if not configCache.openQuestLoot or configCache.mode == "list" then return end
+    local state, db, reason = ContainerEngine.QuestLootSource()
+    if state ~= "ready" then
+        Debug("Required quest-loot opening unavailable: " .. tostring(reason))
+        return
+    end
+    -- ActiveQuests is internal to Questie and can change shape; that must not stop the scan.
+    local ok, err = pcall(ReadQuestLootSources, db)
+    if not ok then
+        wipe(requiredQuestLoot)
+        Debug("Required quest-loot opening unavailable: " .. tostring(err))
     end
 end
 
@@ -121,11 +154,8 @@ local function ForEachBagItem()
     end)
 end
 
--- Whether to auto-open this bag item. The signal is the LIVE ContainerItemInfo: info.hasLoot is
--- the runtime ITEM_FLAG_OPENABLE ("right-click to open"), so this needs no item DB and is always
--- current. It is declared Nilable = false, so there is no "flag unreadable" case to fall back
--- from; a generated item list used to sit here for that and was unreachable dead weight (2,275
--- lines) built from the very same flag it was backing up.
+-- Whether to auto-open a bag item. info.hasLoot is the live "right-click to open" flag and never
+-- nil, so no item list is needed.
 --
 -- info.isLocked is NOT "this is a lockbox" - the game uses it only to grey out the icon and
 -- block pickup/stack-split while an item is transiently in use, and a lockbox sitting in your
@@ -175,16 +205,12 @@ local function IsDangerousContainer(itemID)
         return true
     end
     
-    -- Built-in never-open defaults (belt-and-suspenders over the live hasLoot check).
+    -- Built-in never-open list
     if DANGEROUS_CONTAINERS and DANGEROUS_CONTAINERS[itemID] then
         return true
     end
 
     return false
-end
-
-local function IsContainerOpeningEnabled()
-    return configCache.enabled
 end
 
 local function GetThrottleDelay()
@@ -252,14 +278,13 @@ local function ShouldRetryContainer(containerKey)
     return timeSinceFailure >= minWaitTime
 end
 
-local function MarkContainerFailed(containerKey, reason)
+local function MarkContainerFailed(containerKey)
     local info = failedContainers[containerKey]
     if not info then
-        failedContainers[containerKey] = {retryCount = 1, lastAttempt = GetTime(), firstFailureTime = GetTime(), lastReason = reason}
+        failedContainers[containerKey] = {retryCount = 1, lastAttempt = GetTime(), firstFailureTime = GetTime()}
     else
         info.retryCount = info.retryCount + 1
         info.lastAttempt = GetTime()
-        info.lastReason = reason
     end
 end
 
@@ -269,7 +294,6 @@ end
 
 local function CleanupFailedContainers()
     local currentTime = GetTime()
-    local cleaned = 0
     local cleanupInterval = JustQuest.Constants.TIMING.CONTAINER_CLEANUP_INTERVAL
     local staleTimeout = JustQuest.Constants.TIMING.CONTAINER_STALE_TIMEOUT
     
@@ -283,11 +307,8 @@ local function CleanupFailedContainers()
         
         if stale then
             failedContainers[key] = nil
-            cleaned = cleaned + 1
         end
     end
-    
-    return cleaned
 end
 
 -- UseContainerItem() reports success even when nothing opened - a locked box is the everyday
@@ -315,7 +336,7 @@ local function ResolvePending(opened)
         if pending.lootShown then
             leftWithLoot[pending.key] = pending.stackCount
         else
-            MarkContainerFailed(pending.key, "no change after use")
+            MarkContainerFailed(pending.key)
         end
         Debug(string.format("Item %d did not open: %s", pending.itemID,
             pending.lootShown and "loot left inside" or "no change after use"))
@@ -341,7 +362,7 @@ local function ProcessContainerItem(bagID, slotID, info, currentTime)
     if not (safety and safety.IsState("IDLE")) then return nil end
 
     local itemID = info.itemID
-    if IsDangerousContainer(itemID) then return false end  -- user blacklist
+    if IsDangerousContainer(itemID) then return false end  -- built-in or user blacklist
     if not ShouldOpen(bagID, slotID, info) then return false end
 
     local containerKey = GetContainerKey(bagID, slotID, itemID)
@@ -389,16 +410,16 @@ local function ProcessContainerItem(bagID, slotID, info, currentTime)
     end
 
     local errStr = tostring(err)
+    Debug(string.format("Item %d could not be used: %s", itemID, errStr))
     if errStr:find("Action only available") or errStr:find("protected") or errStr:find("taint") then
         -- Protected/taint failure won't clear on retry - spend the whole budget at once.
         failedContainers[containerKey] = {
             retryCount = JustQuest.Constants.LIMITS.CONTAINER_MAX_RETRIES,
             lastAttempt = currentTime,
             firstFailureTime = GetTime(),
-            lastReason = "Protected",
         }
     else
-        MarkContainerFailed(containerKey, errStr)
+        MarkContainerFailed(containerKey)
     end
     return nil  -- stop this scan on a failure
 end
@@ -427,10 +448,11 @@ function ContainerEngine.OpenBagContainers()
     if not (config and config.Get(nil, "enabled")) then 
         return 
     end
-    if not IsContainerOpeningEnabled() then 
-        return 
+    UpdateConfigCache()
+    if not configCache.enabled then
+        return
     end
-    
+
     local services = GetServices()
     if not services then 
         return 
@@ -457,8 +479,8 @@ function ContainerEngine.OpenBagContainers()
 
     -- Bypass throttle if expecting a container from quest rewards
     local hasExpectedContainer = false
-    for itemID, info in pairs(expectedContainers) do
-        if currentTime - info.timestamp > 10.0 then
+    for itemID, expectedAt in pairs(expectedContainers) do
+        if currentTime - expectedAt > 10.0 then
             expectedContainers[itemID] = nil
         else
             hasExpectedContainer = true
@@ -514,7 +536,7 @@ end
 -- filters, while quest-loot containers must supply an unfinished accepted objective.
 local triedQuestItems = {}  -- [questID] = true: one try per session (a level-locked quest refuses)
 local lastQuestScan = 0
--- ponytail: a full bag walk per scan (one quest-info read per slot), capped at once a second;
+-- Known limit: a full bag walk per scan (one quest-info read per slot), capped at once a second;
 -- bag updates arrive in bursts while looting. Index by bag/slot change if it ever shows up.
 local QUEST_SCAN_INTERVAL = 1.0
 
@@ -540,7 +562,7 @@ local function StartBagQuest()
     -- it is over, or the item would wait for the periodic scan.
     if services.IsInteractionFrameOpen() or services.DialogClosedFor() < DIALOG_SETTLE
        or services.IsDialogContinuing() then
-        services.ScheduleOnce("bag_quest_scan", DIALOG_RECHECK, function() pcall(StartBagQuest) end)
+        services.ScheduleOnce("bag_quest_scan", DIALOG_RECHECK, StartBagQuest)
         return
     end
     local questEngine = JustQuest.Core.GetModule("QuestEngine")
@@ -548,7 +570,7 @@ local function StartBagQuest()
     local wait = QUEST_SCAN_INTERVAL - (GetTime() - lastQuestScan)
     if wait > 0 then
         -- Defer, don't drop: the item that just landed would otherwise wait for the 30s scan.
-        services.ScheduleOnce("bag_quest_scan", wait + 0.01, function() pcall(StartBagQuest) end)
+        services.ScheduleOnce("bag_quest_scan", wait + 0.01, StartBagQuest)
         return
     end
     lastQuestScan = GetTime()
@@ -580,6 +602,12 @@ end
 -- Event Handlers
 -- ============================================================
 
+-- A failing scan must not leave isProcessing set, or stop the other scan.
+local function RunScan(scan)
+    local ok, err = pcall(scan)
+    if not ok then Debug("Scan failed: " .. tostring(err)) end
+end
+
 -- "Scan now". Also called by timers (post-automation, confirm, periodic), so it must not
 -- record a bag update - only the real BAG_UPDATE_DELAYED event does (see RecordBagUpdate).
 function ContainerEngine.OnBagUpdateDelayed()
@@ -588,8 +616,8 @@ function ContainerEngine.OnBagUpdateDelayed()
     end
     
     isProcessing = true
-    pcall(ContainerEngine.OpenBagContainers)
-    pcall(StartBagQuest)
+    RunScan(ContainerEngine.OpenBagContainers)
+    RunScan(StartBagQuest)
     isProcessing = false
 end
 
@@ -601,75 +629,17 @@ local function ScanAfterCombat()
     ContainerEngine.OnBagUpdateDelayed()
 end
 
-function ContainerEngine.ExpectContainer(itemID, itemName)
+function ContainerEngine.ExpectContainer(itemID)
     -- Prepare for immediate opening when the item lands in bags (resets throttle)
     if not itemID then return end
-    
-    expectedContainers[itemID] = {
-        itemID = itemID,
-        name = itemName or "Unknown",
-        timestamp = GetTime(),
-    }
-    
+
+    expectedContainers[itemID] = GetTime()
     lastOpenTime = 0
 end
 
 function ContainerEngine.OnQuestTurnedIn()
     -- Reset throttle so containers from quest rewards are opened immediately
     lastOpenTime = 0
-end
-
-function ContainerEngine.OnAutomationComplete()
-    -- Called when state transitions to IDLE - wait for safe idle time before scanning
-    -- to ensure all quest/gossip automation has fully finished.
-    if not IsContainerOpeningEnabled() then return end
-    
-    local safety = GetSafetyEngine()
-    if not (safety and safety.IsState("IDLE")) then
-        return
-    end
-    
-    local currentTime = GetTime()
-    local hasExpected = false
-    for itemID, info in pairs(expectedContainers) do
-        if currentTime - info.timestamp > 10.0 then
-            expectedContainers[itemID] = nil
-        else
-            hasExpected = true
-        end
-    end
-    
-    -- Accepting a quest can make a container already in the bags relevant.
-    if hasExpected or (configCache.openQuestLoot and configCache.mode ~= "list") then
-        -- Wait for safe idle time to confirm automation has fully finished
-        local services = GetServices()
-        local scanDelay = services and services.GetTiming and services.GetTiming("CONTAINER_SCAN_AFTER_AUTOMATION", 0.25) or 0.25
-        if services and services.ScheduleOnce then
-            services.ScheduleOnce("container_scan_after_automation_container", scanDelay, function()
-                -- Verify state is still IDLE with sufficient idle time
-                local s = GetSafetyEngine()
-                local stateTime = s and s.GetStateTime() or 0
-                if not (s and s.IsState("IDLE")) then
-                    return
-                end
-
-                if stateTime < scanDelay then
-            -- Reschedule for remaining time
-                    services.ScheduleOnce("container_scan_after_automation_container", scanDelay - stateTime + 0.01, function()
-                        local s2 = GetSafetyEngine()
-                        if s2 and s2.IsState("IDLE") then
-                            ContainerEngine.OnBagUpdateDelayed()
-                        end
-                    end)
-                else
-                    ContainerEngine.OnBagUpdateDelayed()
-                end
-            end)
-        else
-            -- Fallback: immediate scan if no scheduler
-            ContainerEngine.OnBagUpdateDelayed()
-        end
-    end
 end
 
 -- Fast path for a confirmed open. Our own UseContainerItem also fires this event with the item
@@ -730,14 +700,12 @@ function ContainerEngine.Initialize()
         config.Set("containers", "mode", "safe")
     end
 
-    UpdateConfigCache()
-    
-    eventFrame:RegisterEvent("BAG_UPDATE_DELAYED")
-    eventFrame:RegisterEvent("ITEM_LOCK_CHANGED")
-    eventFrame:RegisterEvent("QUEST_TURNED_IN")
-    eventFrame:RegisterEvent("LOOT_OPENED")
-    eventFrame:RegisterEvent("LOOT_CLOSED")
-    eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+    JustQuest.Core.RegisterEvent(eventFrame, "BAG_UPDATE_DELAYED")
+    JustQuest.Core.RegisterEvent(eventFrame, "ITEM_LOCK_CHANGED")
+    JustQuest.Core.RegisterEvent(eventFrame, "QUEST_TURNED_IN")
+    JustQuest.Core.RegisterEvent(eventFrame, "LOOT_OPENED")
+    JustQuest.Core.RegisterEvent(eventFrame, "LOOT_CLOSED")
+    JustQuest.Core.RegisterEvent(eventFrame, "PLAYER_REGEN_ENABLED")
 
     eventFrame:SetScript("OnEvent", function(self, event, ...)
         if event == "BAG_UPDATE_DELAYED" then
@@ -763,7 +731,7 @@ function ContainerEngine.Initialize()
     -- Start periodic scan to catch missed containers
     local services = GetServices()
     if services and services.ScheduleRepeating then
-        local scanInterval = JustQuest.Constants.TIMING.CONTAINER_PERIODIC_SCAN or 30
+        local scanInterval = JustQuest.Constants.TIMING.CONTAINER_PERIODIC_SCAN
         services.ScheduleRepeating("container_periodic_scan", scanInterval, function()
             -- Only scan if not in combat and not busy with automation
             local safety = GetSafetyEngine()
@@ -777,11 +745,8 @@ end
 function ContainerEngine.OnDisable()
     local services = GetServices()
     if services and services.CancelScheduled then
-        services.CancelScheduled("container_initial_scan")
         services.CancelScheduled("container_periodic_scan")
         services.CancelScheduled("container_confirm")
-        services.CancelScheduled("container_retry_after_automation")
-        services.CancelScheduled("container_scan_after_automation_container")
         services.CancelScheduled("container_after_combat")
     end
     
@@ -802,15 +767,6 @@ function ContainerEngine.OnDisable()
     lastBagUpdateTime = 0
     bagUpdateCount = 0
     isBagSortActive = false
-end
-
--- ============================================================
--- Public API
--- ============================================================
-
--- Refresh config cache when settings change
-function ContainerEngine.RefreshConfigCache()
-    UpdateConfigCache()
 end
 
 -- ============================================================

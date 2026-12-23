@@ -3,7 +3,6 @@
 local ADDON_NAME, JustQuest = ...
 
 local QuestEngine = {}
-JustQuest._stats = JustQuest._stats or {}
 
 -- Hot path locals
 local GetTime = GetTime
@@ -14,10 +13,10 @@ local lastResetTime = 0
 local recentAcceptAttempts = {}
 local ACCEPT_ATTEMPT_TTL = 5.0
 -- The quest this engine last issued an accept for, until its QUEST_ACCEPTED arrives. Core
--- ends the step and resets the gossip chain only for this quest: QUEST_ACCEPTED also fires
--- for bonus objectives and world quests picked up mid-conversation. Not cleared by
--- ResetProcessing: the next menu's empty pass can run before the server confirms the
--- accept, and clearing there would skip the chain reset for a real accept.
+-- resets the gossip chain only for this quest: QUEST_ACCEPTED also fires for bonus objectives
+-- and world quests picked up mid-conversation. Not cleared by ResetProcessing: the next menu's
+-- empty pass can run before the server confirms the accept, and clearing there would skip the
+-- chain reset for a real accept.
 local acceptingQuestID = nil
 -- Turn-ins need the same memory as accepts. The server can silently refuse one (missing
 -- gold, phasing, a group requirement) with no event back, so without this the same
@@ -78,14 +77,15 @@ local GetServices     = JustQuest.Core.ModuleGetter("Services")
 local GetConfig       = JustQuest.Core.ModuleGetter("Config")
 local GetGameData     = JustQuest.Core.ModuleGetter("GameData")
 
+local function Debug(msg)
+    local services = GetServices()
+    if services then services.Debug("Quest", msg) end
+end
+
 -- ============================================================
 -- Currency Confirmation Popup
 -- ============================================================
--- Registered at load time (StaticPopup requires top-level registration).
--- Shows when a quest requires currency consumption and the quest is not whitelisted.
--- Repeatable quests: 3-button (Turn In / Cancel / Always Turn In)
--- Non-repeatable quests: 2-button (Turn In / Cancel) — whitelisting never makes sense
--- Approval expires if the quest panel or automation eligibility changes.
+-- Asks before a hand-in spends currency; Always Turn In is offered only for repeatable quests.
 
 local function CurrencyPopup_Spend(data, alwaysAllow)
     local safetyEngine, services = GetSafetyEngine(), GetServices()
@@ -94,14 +94,14 @@ local function CurrencyPopup_Spend(data, alwaysAllow)
         and GetQuestID and GetQuestID() == data.questID
         and QuestFrameProgressPanel and QuestFrameProgressPanel:IsShown()
         and IsQuestCompletable and IsQuestCompletable()
-        and safetyEngine and safetyEngine.GetReason() == "waiting_currency_prompt"
+        and safetyEngine and safetyEngine.IsWaitingOnPlayer()
         and safetyEngine.IsBusy() and safetyEngine.ShouldCompleteQuest(data.questID)
         and services and services.IsAutomationEnabled() and services.ShouldAutomate()
         and not UnitIsDeadOrGhost("player") and not services.InSpecialControlState()
         and not services.HasInterferingFrame()
     if not valid then
-        if services then services.Debug("Quest", "Currency approval expired or automation blocked - not spending") end
-        if safetyEngine and safetyEngine.GetReason() == "waiting_currency_prompt" then
+        Debug("Currency approval expired or automation blocked - not spending")
+        if safetyEngine and safetyEngine.IsWaitingOnPlayer() then
             safetyEngine.EndProcessing("currency_approval_invalid")
         end
         return
@@ -125,15 +125,14 @@ end
 
 local function CurrencyPopup_Cancel(data)
     NoteHandInLeft(data and data.questID)
-    local safetyEngine = JustQuest.Core.GetModule("SafetyEngine")
+    local safetyEngine = GetSafetyEngine()
     if safetyEngine then safetyEngine.EndProcessing("user_cancelled_currency_spend") end
 end
 
 local function CurrencyPopup_Hide(data)
     -- Safety net: if closed via Escape without choosing, release BUSY state
-    local safetyEngine = JustQuest.Core.GetModule("SafetyEngine")
-    if safetyEngine and safetyEngine.GetState() == "BUSY"
-                   and safetyEngine.GetReason() == "waiting_currency_prompt" then
+    local safetyEngine = GetSafetyEngine()
+    if safetyEngine and safetyEngine.IsWaitingOnPlayer() then
         NoteHandInLeft(data and data.questID)
         safetyEngine.EndProcessing("currency_prompt_dismissed")
     end
@@ -142,7 +141,6 @@ end
 -- Worded like the game's own cost confirmations: what you are doing, then what it costs.
 local CURRENCY_PROMPT = "Turn in " .. JustQuest.Constants.COLORS.EMPHASIS .. "%s|r?\n\nThis costs %s."
 
--- 3-button variant: shown for repeatable quests (daily/weekly/general repeatable)
 StaticPopupDialogs["JUSTQUEST_CONFIRM_CURRENCY"] = {
     text = CURRENCY_PROMPT,
     button1 = "Turn In",
@@ -158,7 +156,6 @@ StaticPopupDialogs["JUSTQUEST_CONFIRM_CURRENCY"] = {
     preferredIndex = 3,
 }
 
--- 2-button variant: shown for non-repeatable quests (no whitelist option)
 local once = {}
 for key, value in pairs(StaticPopupDialogs["JUSTQUEST_CONFIRM_CURRENCY"]) do once[key] = value end
 once.button3, once.OnAlt = nil, nil
@@ -197,11 +194,17 @@ local function LeaveForPlayer(reason)
     if safetyEngine then safetyEngine.EndProcessing(reason) end
 end
 
+-- The same for a hand-in, with the reason in the debug log.
+local function HaltHandIn(questID, haltReason, endReason)
+    NoteHandInLeft(questID)
+    GetServices().OutputHalt(haltReason)
+    LeaveForPlayer(endReason or haltReason)
+end
+
 local function CompletionDeclined(questID)
     local safetyEngine = GetSafetyEngine()
     if safetyEngine and not safetyEngine.ShouldCompleteQuest(questID) then
-        local services = GetServices()
-        if services then services.Debug("Quest", "Quest completion blocked: " .. tostring(questID)) end
+        Debug("Quest completion blocked: " .. tostring(questID))
         NoteHandInLeft(questID)
         LeaveForPlayer("quest_completion_declined")
         return true
@@ -243,12 +246,10 @@ local function AvailableSkipReason(quest)
 
     if quest.isIgnored then return "ignored in quest log" end
 
-    -- Already completed, unless repeatable. frequency is set on EVERY quest (Default = 0, which
-    -- Lua treats as true), so it has to be compared, not truth-tested.
+    -- Already completed, unless repeatable.
     if C_QuestLog.IsQuestFlaggedCompleted then
         local ok, completed = pcall(C_QuestLog.IsQuestFlaggedCompleted, questID)
-        local defaultFreq = Enum and Enum.QuestFrequency and Enum.QuestFrequency.Default or 0
-        local repeatable = quest.repeatable or (quest.frequency and quest.frequency ~= defaultFreq)
+        local repeatable = quest.repeatable or (services and services.IsRepeatableFrequency(quest.frequency))
         if ok and completed and not repeatable then return "already completed" end
     end
 
@@ -277,9 +278,7 @@ function QuestEngine.GetActionableQuests(rawActive, rawAvailable, log, wantSkipp
             else
                 if why == "pending" then pending = true end
                 if skipped then skipped[#skipped + 1] = { title = quest.title, reason = why } end
-                if log and services and services.Debug then
-                    services.Debug("Quest", "Skip " .. (quest.title or tostring(quest.questID)) .. ": " .. why)
-                end
+                if log then Debug("Skip " .. (quest.title or tostring(quest.questID)) .. ": " .. why) end
             end
         end
     end
@@ -291,7 +290,7 @@ function QuestEngine.GetActionableQuests(rawActive, rawAvailable, log, wantSkipp
 end
 
 -- ============================================================
--- Quest Selection with Retries
+-- Quest Selection
 -- ============================================================
 
 local function SelectQuest(selectFunc, param)
@@ -306,13 +305,12 @@ local function SelectQuest(selectFunc, param)
 end
 
 -- ============================================================
--- Simplified Quest Processing (event-driven, one quest at a time)
+-- Turn-ins and accepts, one per pass
 -- ============================================================
 
 -- Both take the already-filtered lists from GetActionableQuests.
 local function ProcessActiveQuests(visible)
     if #visible == 0 then return false end
-    local services = GetServices()
 
     -- Sort by priority (skip sort for single quest)
     if #visible > 1 then
@@ -344,9 +342,7 @@ local function ProcessActiveQuests(visible)
 
     -- Select the highest-priority visible quest
     for _, quest in ipairs(visible) do
-        if services and services.Debug then
-            services.Debug("Quest", "Turn-in: " .. (quest.title or "Unknown") .. " (ID: " .. tostring(quest.questID) .. ")")
-        end
+        Debug("Turn-in: " .. (quest.title or "Unknown") .. " (ID: " .. tostring(quest.questID) .. ")")
 
         recentTurnInAttempts[quest.questID] = GetTime()
         if SelectQuest(C_GossipInfo.SelectActiveQuest, quest.questID) then
@@ -383,16 +379,13 @@ end
 
 local function ProcessAvailableQuests(visible)
     if #visible == 0 then return false end
-    local services = GetServices()
 
     visible = OrderAvailable(visible)
 
     -- Select the highest-priority visible quest
     for _, quest in ipairs(visible) do
-        if services and services.Debug then
-            local questType = (quest.isImportant and "[Important]") or (quest.isLegendary and "[Legendary]") or (quest.isMeta and "[Campaign]") or ""
-            services.Debug("Quest", "Accept: " .. questType .. " " .. (quest.title or "Unknown") .. " (ID: " .. tostring(quest.questID) .. ")")
-        end
+        local questType = (quest.isImportant and "[Important]") or (quest.isLegendary and "[Legendary]") or (quest.isMeta and "[Campaign]") or ""
+        Debug("Accept: " .. questType .. " " .. (quest.title or "Unknown") .. " (ID: " .. tostring(quest.questID) .. ")")
 
         recentAcceptAttempts[quest.questID] = GetTime()  -- until its window opens: NoteWindowOpened
         if SelectQuest(C_GossipInfo.SelectAvailableQuest, quest.questID) then
@@ -417,18 +410,13 @@ local function ResetProcessing()
     end
     if services then
         services.CancelScheduled("quest_processing_timeout")
-        -- Don't cancel content_repump here: GOSSIP_CLOSED fires during quest
-        -- transitions and calls ResetWorkflow → ResetProcessing, which would
-        -- kill the pending re-check scheduled by QUEST_FINISHED/PumpQuestCheck.
-        -- DispatchContent already guards against stale or invalid calls.
+        -- content_repump is left alone: this also runs when a choice window closes, and a
+        -- look already pending must survive that.
     end
     
-    JustQuest._stats.resetCount = (JustQuest._stats.resetCount or 0) + 1
     lastResetTime = GetTime()
     
-    if services and services.Debug then
-        services.Debug("Quest", "State reset - ready for next interaction")
-    end
+    Debug("State reset - ready for next interaction")
 end
 
 local function StartProcessing()
@@ -442,7 +430,6 @@ local function StartProcessing()
     if not safetyEngine.BeginProcessing("processing") then return false end
     
     JustQuest._lastProcessingTime = GetTime()
-    JustQuest._questProcessingStart = GetTime()
     
     -- Simple timeout guard
     services.CancelScheduled("quest_processing_timeout")
@@ -484,14 +471,11 @@ function QuestEngine.ProcessLegacyQuestGreeting()
         return false, true
     end
     
-    -- Prevent rapid re-entry (same cooldown as OnGossipShow)
-    local cooldown = services.GetTiming and services.GetTiming("GOSSIP_REENTER_COOLDOWN", 0.15) or 0.15
+    -- A greeting re-sent right after a reset is looked at once the cooldown ends.
+    local cooldown = JustQuest.Constants.TIMING.GOSSIP_REENTER_COOLDOWN
     if lastResetTime and (GetTime() - lastResetTime < cooldown) then
-        if services.Debug then
-            services.Debug("Quest", "Legacy greeting cooldown active - looking again after it")
-        end
-        -- Defer, don't drop: a greeting re-sent right after a turn-in lands inside this
-        -- window, and nothing else would come back for it.
+        Debug("Legacy greeting cooldown active - looking again after it")
+        -- Defer, don't drop: nothing else would come back for it.
         services.ScheduleContentCheck(cooldown - (GetTime() - lastResetTime) + 0.01, "legacy_greeting_cooldown")
         return false, true
     end
@@ -508,9 +492,7 @@ function QuestEngine.ProcessLegacyQuestGreeting()
     if (numActive == 0 and numAvailable == 0) and QuestFrameGreetingPanel and QuestFrameGreetingPanel:IsVisible() then
         if not JustQuest._legacyGreetingPolling then
             JustQuest._legacyGreetingPolling = true
-            if services.Debug then
-                services.Debug("Quest", "Legacy greeting - polling for quest data")
-            end
+            Debug("Legacy greeting - polling for quest data")
             
             services.PollForLegacyQuestData(
                 10,
@@ -522,9 +504,7 @@ function QuestEngine.ProcessLegacyQuestGreeting()
                 end,
                 function()
                     JustQuest._legacyGreetingPolling = nil
-                    if services.Debug then
-                        services.Debug("Quest", "Legacy greeting data timeout")
-                    end
+                    Debug("Legacy greeting data timeout")
                 end
             )
         end
@@ -581,6 +561,7 @@ end
 function QuestEngine.OnGossipShow(rawActive, rawAvailable, snapshot)
     local services = GetServices()
     local safetyEngine = GetSafetyEngine()
+    local gossipEngine = JustQuest.Core.GetModule("GossipEngine")
     
     if not services then return false end
     
@@ -607,15 +588,12 @@ function QuestEngine.OnGossipShow(rawActive, rawAvailable, snapshot)
         -- were dropped above and hold nothing.
         -- A "(Quest)" option in the menu is that follow-up, so it alone is not held.
         local followUpWindow, sinceProgress = services.IsFollowUpExpected()
-        local gossip = JustQuest.Core.GetModule("GossipEngine")
-        if followUpWindow and not pending and gossip and gossip.HasFollowUpOption
-           and gossip.HasFollowUpOption(snapshot) then
+        if followUpWindow and not pending and gossipEngine and gossipEngine.HasFollowUpOption
+           and gossipEngine.HasFollowUpOption(snapshot) then
             snapshot.followUpOnly = true
         elseif pending or followUpWindow then
-            if services.Debug then
-                services.Debug("Quest", pending and "Quest step still in flight - holding gossip"
-                    or string.format("No quest yet %.1fs after a turn-in/accept - holding gossip for the follow-up", sinceProgress))
-            end
+            Debug(pending and "Quest step still in flight - holding gossip"
+                or string.format("No quest yet %.1fs after a turn-in/accept - holding gossip for the follow-up", sinceProgress))
             JustQuest._lastProcessingTime = GetTime()  -- still working: keep a hidden frame hidden
             return false, true
         end
@@ -637,7 +615,6 @@ function QuestEngine.OnGossipShow(rawActive, rawAvailable, snapshot)
     end
 
     -- Priority 3: Delegate to gossip
-    local gossipEngine = JustQuest.Core.GetModule("GossipEngine")
     if gossipEngine and gossipEngine.OnGossipShow then
         local gossipHandled = gossipEngine.OnGossipShow(snapshot)
         
@@ -714,8 +691,8 @@ function QuestEngine.OnQuestLogUpdate()
     if safetyEngine and safetyEngine.IsBusy() then
         if services and GetNumAutoQuestPopUps and GetNumAutoQuestPopUps() > 0
            and not services.IsScheduled("deferred_onquestlog_update") then
-            services.Debug("Quest", "OnQuestLogUpdate deferred: BUSY")
-            local delay = services.GetTiming and services.GetTiming("SERVER_SYNC_DELAY", 0.15) or 0.15
+            Debug("OnQuestLogUpdate deferred: BUSY")
+            local delay = JustQuest.Constants.TIMING.SERVER_SYNC_DELAY
             services.ScheduleOnce("deferred_onquestlog_update", delay, QuestEngine.OnQuestLogUpdate)
         end
         return
@@ -735,9 +712,7 @@ function QuestEngine.OnQuestLogUpdate()
     -- Only run full CanAutomate check when there are actually popups to process
     if not services.CanAutomate() then return end
     
-    if services.Debug then
-        services.Debug("Quest", "Processing " .. numPopups .. " popup quest(s)")
-    end
+    Debug("Processing " .. numPopups .. " popup quest(s)")
     
     for i = 1, numPopups do
         local questID, popupType = GetAutoQuestPopUp(i)
@@ -753,13 +728,13 @@ function QuestEngine.OnQuestLogUpdate()
                 shouldProcess = not questLogFull and safetyEngine and safetyEngine.ShouldAcceptQuest(questID)
             end
 
-            if services.Debug then
+            if JustQuest._debugMode then
                 local questName = "Quest " .. questID
                 local gameData = GetGameData()
                 if gameData then
                     questName = gameData.GetQuestName and gameData.GetQuestName(questID) or questName
                 end
-                services.Debug("Quest", string.format("Popup %s (%s): %s",
+                Debug(string.format("Popup %s (%s): %s",
                     questName, popupType or "UNKNOWN", shouldProcess and "PROCESS" or "SKIP"))
             end
 
@@ -789,7 +764,9 @@ end
 -- answer can be a secret value, which can't be tested: then only a group makes it a share.
 local function IsSharedByPlayer()
     if not (UnitIsPlayer and UnitIsUnit) then return false end
-    local function IsSecret(value) return issecretvalue and issecretvalue(value) or false end
+    local services = GetServices()
+    if not services then return false end
+    local IsSecret = services.IsSecret
 
     local isPlayer = UnitIsPlayer("questnpc")
     if IsSecret(isPlayer) then return IsInGroup() end
@@ -826,26 +803,20 @@ function QuestEngine.OnQuestDetail()
     local questTitle = GetTitleText and GetTitleText() or "Unknown Quest"
     local questID = GetQuestID and GetQuestID() or 0
 
-    if services.Debug then
-        services.Debug("Quest", string.format("QUEST_DETAIL: %s (ID: %s)", questTitle, tostring(questID)))
-    end
+    Debug(string.format("QUEST_DETAIL: %s (ID: %s)", questTitle, tostring(questID)))
 
-    -- Validate quest against safety filters (PvP, escort, blacklist, etc.)
+    -- Validate quest against safety filters (PvP, blacklist, etc.)
     -- Without this, quests that open QUEST_DETAIL directly (e.g. via gossip
     -- quest-type options, items, or proximity triggers) bypass ShouldAcceptQuest.
     if type(questID) ~= "number" or questID <= 0
        or not (safetyEngine and safetyEngine.ShouldAcceptQuest) then
-        if services.Debug then
-            services.Debug("Quest", "QUEST_DETAIL cannot be validated without a quest ID and acceptance filter")
-        end
+        Debug("QUEST_DETAIL cannot be validated without a quest ID and acceptance filter")
         LeaveForPlayer("quest_detail_validation_unavailable")
         return
     end
     if QuestFlagsPVP then safetyEngine.NoteFlagsForPvP(questID, QuestFlagsPVP()) end
     if not safetyEngine.ShouldAcceptQuest(questID) then
-        if services.Debug then
-            services.Debug("Quest", string.format("QUEST_DETAIL blocked by ShouldAcceptQuest: %s (ID: %d)", questTitle, questID))
-        end
+        Debug(string.format("QUEST_DETAIL blocked by ShouldAcceptQuest: %s (ID: %d)", questTitle, questID))
         LeaveForPlayer("quest_detail_declined")
         return
     end
@@ -871,10 +842,7 @@ function QuestEngine.OnQuestDetail()
             JustQuest._lastPlayerChoiceTime = nil
         else
             local config = GetConfig()
-            local allowQuestItems = config and config.Get("quest", "acceptQuestItems")
-            if allowQuestItems == nil then allowQuestItems = true end  -- default on
-
-            if not allowQuestItems then
+            if config and config.Get("quest", "acceptQuestItems") == false then
                 LeaveForPlayer("quest_detail_item_quest_off")
                 return
             end
@@ -890,24 +858,20 @@ function QuestEngine.OnQuestDetail()
     if not autoAccept and (sharedOfferID == questID or IsSharedByPlayer()) then
         local config = GetConfig()
         if not (config and config.Get("quest", "acceptEscort")) then
-            if services.Debug then
-                services.Debug("Quest", string.format("Shared quest left for you: %s (ID: %d)", questTitle, questID))
-            end
+            Debug(string.format("Shared quest left for you: %s (ID: %d)", questTitle, questID))
             LeaveForPlayer("quest_detail_shared_off")
             return
         end
     end
     if questLogFull and not autoAccept then
-        if services.Debug then services.Debug("Quest", "Skipping accept — quest log full") end
-        if safetyEngine then safetyEngine.EndProcessing("quest_log_full") end
+        Debug("Skipping accept — quest log full")
+        safetyEngine.EndProcessing("quest_log_full")
         return
     end
 
     -- Ensure BUSY state for quest processing.
     -- May already be BUSY (from OnGossipShow) or IDLE (direct quest open via item/proximity).
-    if safetyEngine then
-        safetyEngine.SetState("BUSY", "accepting_quest")
-    end
+    safetyEngine.SetState("BUSY", "accepting_quest")
     acceptingQuestID = questID
 
     -- Accept quest.
@@ -921,24 +885,42 @@ function QuestEngine.OnQuestDetail()
     -- The accept is async — QUEST_ACCEPTED is the real confirmation (it clears the
     -- attempt tracker on success). Don't poll IsOnQuest here: the round-trip hasn't
     -- completed, so it reports false failures even when the accept worked.
-    if services.Debug then
-        services.Debug("Quest", string.format("Issued %s for %s (ID: %d)",
-            autoAccept and "CloseQuest (auto-accept)" or "AcceptQuest", questTitle, questID))
-    end
+    Debug(string.format("Issued %s for %s (ID: %d)",
+        autoAccept and "CloseQuest (auto-accept)" or "AcceptQuest", questTitle, questID))
 
     -- Track this attempt to prevent race-condition re-accept loops.
-    if questID and questID > 0 then
-        recentAcceptAttempts[questID] = GetTime()
-    end
+    recentAcceptAttempts[questID] = GetTime()
     -- The NPC's next menu can beat QUEST_ACCEPTED here, and its follow-up is still to come then.
     services.NoteProgress()
 
     JustQuest._lastProcessingTime = GetTime()
 
-    -- Reset to IDLE so GOSSIP_SHOW fires for the next quest.
-    if safetyEngine then
-        safetyEngine.EndProcessing("quest_accept_action_complete")
+    -- IDLE again, so the next content pass is not skipped as busy.
+    safetyEngine.EndProcessing("quest_accept_action_complete")
+end
+
+-- Why the hand-in's required item i needs the player's own look, or nil when it is fine to give.
+local function RequiredItemProblem(i)
+    if (IsQuestItemHidden and IsQuestItemHidden(i) or 0) ~= 0 then return nil end
+    local item = (GetQuestItemLink and GetQuestItemLink("required", i))
+              or (GetQuestItemInfo and select(6, GetQuestItemInfo("required", i)))
+    if not item then
+        Debug("Required item unidentifiable — halting for manual confirmation")
+        return "quest_requires_uncached_items"
     end
+    -- GetItemInfoInstant answers the class from static client data, with no server lookup:
+    -- GetItemInfo returned nothing for an item the client hadn't loaded yet, which halted the
+    -- first turn-in that ever asked for it.
+    local classID = select(6, C_Item.GetItemInfoInstant(item))
+    if classID == JustQuest.Constants.ITEM_CLASS.QUESTITEM then return nil end
+    local name, _, _, _, _, _, _, _, _, _, _, _, _, bindType = C_Item.GetItemInfo(item)
+    if bindType == JustQuest.Constants.BIND_TYPES.QUEST then return nil end
+    local reason = name and bindType ~= nil
+        and "quest_requires_trade_items" or "quest_requires_uncached_items"
+    Debug("Required item needs manual review: " .. tostring(item)
+        .. " (classID=" .. tostring(classID) .. ", bindType=" .. tostring(bindType)
+        .. ", reason=" .. reason .. ")")
+    return reason
 end
 
 function QuestEngine.OnQuestProgress()
@@ -972,45 +954,10 @@ function QuestEngine.OnQuestProgress()
         local numItems = GetNumQuestItems and GetNumQuestItems() or 0
         if numItems > 0 then
             JustQuest._questTakesItems = questID  -- its reward page may not list them any more
-            local IC = JustQuest.Constants.ITEM_CLASS
-            for i = 1, numItems do
-                local hidden = IsQuestItemHidden and IsQuestItemHidden(i) or 0
-                if hidden == 0 then  -- only inspect visible required items
-                    -- GetItemInfoInstant answers the class from static client data, with no
-                    -- server lookup: GetItemInfo returned nothing for an item the client hadn't
-                    -- loaded yet, which halted the first turn-in that ever asked for it.
-                    local item = (GetQuestItemLink and GetQuestItemLink("required", i))
-                              or (GetQuestItemInfo and select(6, GetQuestItemInfo("required", i)))
-                    if item then
-                        local classID = select(6, C_Item.GetItemInfoInstant(item))
-                        if classID ~= IC.QUESTITEM then
-                            local name, _, _, _, _, _, _, _, _, _, _, _, _, bindType = C_Item.GetItemInfo(item)
-                            if bindType ~= JustQuest.Constants.BIND_TYPES.QUEST then
-                                local reason = name and bindType ~= nil
-                                    and "quest_requires_trade_items" or "quest_requires_uncached_items"
-                                if services.Debug then
-                                    services.Debug("Quest", "Required item needs manual review: " .. tostring(item)
-                                        .. " (classID=" .. tostring(classID) .. ", bindType=" .. tostring(bindType)
-                                        .. ", reason=" .. reason .. ")")
-                                end
-                                NoteHandInLeft(questID)
-                                if services.OutputHalt then services.OutputHalt(reason) end
-                                if safetyEngine then safetyEngine.EndProcessing(reason) end
-                                return
-                            end
-                        end
-                    else
-                        -- No link and no item ID at all: cannot verify — halt to be safe.
-                        if services.Debug then
-                            services.Debug("Quest", "Required item unidentifiable — halting for manual confirmation")
-                        end
-                        NoteHandInLeft(questID)
-                        if services.OutputHalt then services.OutputHalt("quest_requires_uncached_items") end
-                        if safetyEngine then safetyEngine.EndProcessing("quest_requires_uncached_items") end
-                        return
-                    end
-                end
-            end
+        end
+        for i = 1, numItems do
+            local problem = RequiredItemProblem(i)
+            if problem then return HaltHandIn(questID, problem) end
         end
 
         -- Guard: required currencies — check whitelist, then prompt if not already allowed.
@@ -1019,12 +966,8 @@ function QuestEngine.OnQuestProgress()
         if numCurrencies > 0 then
             -- questID already resolved above; nil means we cannot whitelist — halt safely
             if not questID then
-                if services.Debug then
-                    services.Debug("Quest", "Quest requires currencies but questID is nil — halting for manual confirmation")
-                end
-                if services.OutputHalt then services.OutputHalt("quest_requires_currency") end
-                if safetyEngine then safetyEngine.EndProcessing("quest_requires_currency") end
-                return
+                Debug("Quest requires currencies but questID is nil — halting for manual confirmation")
+                return HaltHandIn(questID, "quest_requires_currency")
             end
 
             local config = GetConfig()
@@ -1051,9 +994,7 @@ function QuestEngine.OnQuestProgress()
                     or "an unknown currency"
                 local questTitle = GetTitleText and GetTitleText() or "Unknown Quest"
 
-                if services.Debug then
-                    services.Debug("Quest", "Quest requires currencies — showing confirmation prompt")
-                end
+                Debug("Quest requires currencies — showing confirmation prompt")
                 if not safetyEngine then
                     if services.OutputHalt then services.OutputHalt("quest_requires_currency") end
                     return
@@ -1074,17 +1015,13 @@ function QuestEngine.OnQuestProgress()
                     currencyText = currencyText,
                 })
                 if not shown then
-                    NoteHandInLeft(questID)
-                    if services.OutputHalt then services.OutputHalt("quest_requires_currency") end
-                    safetyEngine.EndProcessing("currency_prompt_unavailable")
+                    HaltHandIn(questID, "quest_requires_currency", "currency_prompt_unavailable")
                 end
                 return
             end
 
             -- Whitelisted: fall through to CompleteQuest below
-            if services.Debug then
-                services.Debug("Quest", "Quest " .. tostring(questID) .. " is currency-whitelisted — proceeding")
-            end
+            Debug("Quest " .. tostring(questID) .. " is currency-whitelisted — proceeding")
         end
 
         -- Ensure BUSY state before calling CompleteQuest.
@@ -1093,23 +1030,16 @@ function QuestEngine.OnQuestProgress()
             safetyEngine.SetState("BUSY", "completing_quest")
         end
 
-        if services.Debug then
-            services.Debug("Quest", "OnQuestProgress: quest is completable; attempting turn-in")
-        end
+        Debug("OnQuestProgress: quest is completable; attempting turn-in")
         
         services.SafeCall(CompleteQuest)
         services.NoteStep()
 
-        JustQuest._stats.completeActions = (JustQuest._stats.completeActions or 0) + 1
         JustQuest._lastProcessingTime = GetTime()
 
-        if services.Debug then
-            services.Debug("Quest", "Called CompleteQuest()")
-        end
+        Debug("Called CompleteQuest()")
     else
-        if services.Debug then
-            services.Debug("Quest", "Quest not completable - skipping turn-in")
-        end
+        Debug("Quest not completable - skipping turn-in")
         NoteHandInLeft(questID)
         LeaveForPlayer("quest_not_completable")
     end
@@ -1122,13 +1052,9 @@ local function ExpectWhitelistedContainers(containerEngine, itemType, count)
     local config = GetConfig()
     local whitelist = config and (config.Get("containers", "whitelist") or {}) or {}
     for i = 1, count do
-        local ok, name, _, _, _, _, itemID = pcall(GetQuestItemInfo, itemType, i)
+        local ok, _, _, _, _, _, itemID = pcall(GetQuestItemInfo, itemType, i)
         if ok and itemID and whitelist[itemID] then
-            if not name or name == "" then
-                name = (C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(itemID))
-                       or ("Item " .. tostring(itemID))
-            end
-            containerEngine.ExpectContainer(itemID, name)
+            containerEngine.ExpectContainer(itemID)
         end
     end
 end
@@ -1154,9 +1080,7 @@ function QuestEngine.OnQuestComplete()
     if questID ~= 0 and QuestEngine._lastQuestCompleteID == questID and
        QuestEngine._lastQuestCompleteChoices == choices and
        QuestEngine._lastQuestCompleteTime and (now - QuestEngine._lastQuestCompleteTime) < 0.5 then
-        if services and services.Debug then
-            services.Debug("Quest", "OnQuestComplete: Skipped duplicate (debounced, questID=" .. tostring(questID) .. ")")
-        end
+        Debug("OnQuestComplete: Skipped duplicate (debounced, questID=" .. tostring(questID) .. ")")
         return
     end
     QuestEngine._lastQuestCompleteID = questID
@@ -1170,9 +1094,7 @@ function QuestEngine.OnQuestComplete()
         safetyEngine.SetState("BUSY", "processing_reward")
     end
 
-    if services and services.Debug then
-        services.Debug("Quest", "OnQuestComplete event received (questID=" .. tostring(questID) .. ")")
-    end
+    Debug("OnQuestComplete event received (questID=" .. tostring(questID) .. ")")
     
     -- Scan rewards for whitelisted containers
     if containerEngine and containerEngine.ExpectContainer then
@@ -1182,9 +1104,7 @@ function QuestEngine.OnQuestComplete()
     
     if rewardEngine and rewardEngine.ProcessQuestReward then
         JustQuest._lastProcessingTime = GetTime()
-        if services.Debug then
-            services.Debug("Quest", "OnQuestComplete: calling ProcessQuestReward")
-        end
+        Debug("OnQuestComplete: calling ProcessQuestReward")
         rewardEngine.ProcessQuestReward(true)  -- a fresh reward panel: fresh data wait
         -- RewardEngine manages state reset after processing
     else
@@ -1233,10 +1153,8 @@ function QuestEngine.OnQuestAcceptConfirm(questGiver, questTitle, questID)
     end
 
     local function pass(why)
-        if services.Debug then
-            services.Debug("Quest", string.format("Shared quest '%s' from %s left for you: %s",
-                tostring(questTitle), tostring(questGiver), why))
-        end
+        Debug(string.format("Shared quest '%s' from %s left for you: %s",
+            tostring(questTitle), tostring(questGiver), why))
     end
 
     if not (config and config.Get("quest", "acceptEscort")) then return pass("shared quests turned off") end
@@ -1257,9 +1175,7 @@ function QuestEngine.OnQuestAcceptConfirm(questGiver, questTitle, questID)
 
     services.SafeCall(ConfirmAcceptQuest)
     StaticPopup_Hide("QUEST_ACCEPT")
-    if services.Debug then
-        services.Debug("Quest", "Accepted shared quest: " .. tostring(questTitle) .. " (ID: " .. tostring(questID) .. ")")
-    end
+    Debug("Accepted shared quest: " .. tostring(questTitle) .. " (ID: " .. tostring(questID) .. ")")
 end
 
 function QuestEngine.OnQuestItemUpdate()
@@ -1279,20 +1195,14 @@ function QuestEngine.OnQuestItemUpdate()
         if rewardEngine and rewardEngine.IsWaitingForItemData and rewardEngine.IsWaitingForItemData() then
             -- The data the reward pick is waiting on just arrived: look now instead of waiting
             -- out the poll. (OnQuestComplete's duplicate guard would swallow this.)
-            if services.Debug then
-                services.Debug("Quest", "QUEST_ITEM_UPDATE: reward data arrived - re-checking now")
-            end
+            Debug("QUEST_ITEM_UPDATE: reward data arrived - re-checking now")
             rewardEngine.ProcessQuestReward()
             return
         end
-        if services.Debug then
-            services.Debug("Quest", "QUEST_ITEM_UPDATE: Re-evaluating quest reward panel")
-        end
+        Debug("QUEST_ITEM_UPDATE: Re-evaluating quest reward panel")
         QuestEngine.OnQuestComplete()
     elseif QuestFrameProgressPanel and QuestFrameProgressPanel:IsShown() then
-        if services.Debug then
-            services.Debug("Quest", "QUEST_ITEM_UPDATE: Re-evaluating quest progress panel")
-        end
+        Debug("QUEST_ITEM_UPDATE: Re-evaluating quest progress panel")
         QuestEngine.OnQuestProgress()
     end
 end
@@ -1317,12 +1227,8 @@ function QuestEngine.OnQuestDataLoadResult(questID, success)
         return
     end
     
-    -- No dedupe needed: requests merge into the one pending pass. (A 0.5s dedupe here used to
-    -- drop the load that actually completed the list.)
-    -- Pump quest check to re-evaluate with new data
-    if services.PumpQuestCheck then
-        services.PumpQuestCheck("quest_data_loaded", 0.1)
-    end
+    -- Requests merge into the one pending pass, so no dedupe here.
+    services.ScheduleContentCheck(0.1, "quest_data_loaded")
 end
 
 -- ============================================================
@@ -1334,18 +1240,12 @@ function QuestEngine.OnPlayerChoiceUpdate()
     -- selection, which then triggers QUEST_DETAIL that we can automate.
     JustQuest._lastPlayerChoiceTime = GetTime()
     
-    local services = GetServices()
-    if services then
-        services.Debug("Quest", "PlayerChoiceFrame shown - tracking for subsequent quest automation")
-    end
+    Debug("PlayerChoiceFrame shown - tracking for subsequent quest automation")
 end
 
 function QuestEngine.OnPlayerChoiceClose()
     -- Keep timestamp for a short window so the resulting QUEST_DETAIL can be automated
-    local services = GetServices()
-    if services then
-        services.Debug("Quest", "PlayerChoiceFrame closed - quest acceptance will be automated")
-    end
+    Debug("PlayerChoiceFrame closed - quest acceptance will be automated")
     ResetProcessing()
 end
 
@@ -1378,14 +1278,6 @@ function QuestEngine.OnQuestAcceptedSuccess(questID)
     if questID ~= nil and questID == acceptingQuestID then
         acceptingQuestID = nil
     end
-
-    -- Also prune old entries (> 60s) to prevent memory growth
-    local now = GetTime()
-    for id, timestamp in pairs(recentAcceptAttempts) do
-        if (now - timestamp) > 60 then
-            recentAcceptAttempts[id] = nil
-        end
-    end
 end
 
 -- Clear turn-in tracking once the turn-in actually lands.
@@ -1393,18 +1285,6 @@ function QuestEngine.OnQuestTurnedInSuccess(questID)
     if questID then
         recentTurnInAttempts[questID] = nil
         leftHandIns[questID] = nil  -- handed in after all: back to its normal place in line
-    end
-
-    local now = GetTime()
-    for id, timestamp in pairs(recentTurnInAttempts) do
-        if (now - timestamp) > 60 then
-            recentTurnInAttempts[id] = nil
-        end
-    end
-    for id, timestamp in pairs(leftHandIns) do
-        if (now - timestamp) > LEFT_HAND_IN_TTL then
-            leftHandIns[id] = nil
-        end
     end
 
     QuestEngine.WatchForFollowUp()
@@ -1486,8 +1366,7 @@ local function ShowFollowUpCue(title)
                 or "talk to them again"
     local msg = string.format("Next quest ready: %s — %s", title or "?", how)
     if UIErrorsFrame then UIErrorsFrame:AddMessage(msg, 1, 0.82, 0) end  -- the game's own yellow info line
-    local services = GetServices()
-    if services and services.Debug then services.Debug("Quest", "Follow-up cue: " .. msg) end
+    Debug("Follow-up cue: " .. msg)
 end
 
 local function FollowUpTick()
@@ -1546,9 +1425,9 @@ end
 function QuestEngine.Initialize()
     -- Listen for the authoritative full-log signal and the slot-freed signal.
     errorEventFrame = errorEventFrame or CreateFrame("Frame")
-    errorEventFrame:RegisterEvent("UI_ERROR_MESSAGE")
-    errorEventFrame:RegisterEvent("QUEST_REMOVED")
-    errorEventFrame:RegisterEvent("BAG_UPDATE_DELAYED")
+    JustQuest.Core.RegisterEvent(errorEventFrame, "UI_ERROR_MESSAGE")
+    JustQuest.Core.RegisterEvent(errorEventFrame, "QUEST_REMOVED")
+    JustQuest.Core.RegisterEvent(errorEventFrame, "BAG_UPDATE_DELAYED")
     errorEventFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
         local rewardEngine = JustQuest.Core.GetModule("RewardEngine")
         if event == "BAG_UPDATE_DELAYED" then
@@ -1569,17 +1448,15 @@ function QuestEngine.Initialize()
                 questLogFull = true
                 JustQuest._lastProgressTime = nil  -- refused: no follow-up to hold the NPC's menu for
                 local services = GetServices()
-                if services then
-                    if services.OutputHalt then services.OutputHalt("quest_log_full") end
-                    if services.Debug then services.Debug("Quest", "ERR_QUEST_LOG_FULL — pausing accepts until a quest is removed") end
-                end
+                if services then services.OutputHalt("quest_log_full") end
+                Debug("ERR_QUEST_LOG_FULL — pausing accepts until a quest is removed")
             end
         elseif event == "QUEST_REMOVED" then
             -- A quest left the log: a slot may have freed, so resume accepts.
             if questLogFull then
                 questLogFull = false
                 local services = GetServices()
-                if services and services.Debug then services.Debug("Quest", "Quest removed — resuming accepts") end
+                Debug("Quest removed — resuming accepts")
                 -- The NPC whose quests were passed over may still be open.
                 if services then services.RecheckOpenDialog(true) end
             end

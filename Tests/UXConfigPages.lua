@@ -35,7 +35,8 @@ local function Context(isForever, globals)
         AddQuestBlacklist = function(questID) c.blocked[questID] = true end,
     }
     local services = { Info = function(msg) e.print("|cff00ccffJustQuest:|r " .. tostring(msg)) end }
-    local modules = { Config = config, Services = services }
+    local rewards = { GearComparer = function() return c.gearComparer end }
+    local modules = { Config = config, Services = services, RewardEngine = rewards }
     local ns = {
         Constants = {
             IS_FOREVER = isForever or false,
@@ -44,11 +45,18 @@ local function Context(isForever, globals)
         Core = {
             RegisterModule = function(name, module) modules[name] = module end,
             GetModule = function(name) return modules[name] end,
+            ModuleGetter = function(name) return function() return modules[name] end end,
         },
+        Database = {},
     }
-    local chunk = assert(loadfile(root.."/Interface/ConfigUI.lua"))
-    setfenv(chunk, e)
-    chunk("JustQuest", ns).Initialize()
+    e.CreateFrame = function() return {} end
+    local function Load(path)
+        local chunk = assert(loadfile(root..path))
+        setfenv(chunk, e)
+        return chunk("JustQuest", ns)
+    end
+    Load("/Engines/ContainerEngine.lua")  -- the quest-loot status line asks the real engine
+    Load("/Interface/ConfigUI.lua").Initialize()
     c.args = c["JustQuest"].args
     return c
 end
@@ -141,16 +149,23 @@ do
     assert(s.questLootStatus.name():find("Active", 1, true), "active once ready")
     db.RequireContract = function() return false, "old" end
     assert(s.questLootStatus.name():find("Inactive", 1, true), "inactive with an unsupported database")
+    db.RequireContract = function() error("changed") end
+    assert(s.questLootStatus.name():find("Inactive", 1, true), "inactive when the check fails")
 end
 
 -- The gear-reward note says what really ranks gear: on Retail, JustGear's own stat weights or the
 -- Pawn scale the player chose, with effects it can't value left to the player.
 do
-    local note = Context(false, { JustGear = {} }).args.general.args.automation.args.gearScoring
+    local c = Context(false, { JustGear = {} })
+    local note = c.args.general.args.automation.args.gearScoring
+    assert(note.name():find("compared by item level", 1, true), "a JustGear that can't compare is not named as the scorer")
+    c.gearComparer = function() end
     assert(note.name():find("Gear rewards are compared by JustGear (its own stat weights, or your "
         .. "Pawn scale if you chose Pawn). Effects it can't value are left to you.|r", 1, true),
         "Retail with JustGear names both scorers")
-    note = Context(true, { JustGear = {} }).args.general.args.automation.args.gearScoring
+    c = Context(true)
+    note = c.args.general.args.automation.args.gearScoring
+    c.gearComparer = function() end
     assert(note.name():find("JustGear", 1, true), "Forever with JustGear names JustGear")
 end
 

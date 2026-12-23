@@ -7,16 +7,21 @@ local function Equal(actual, expected, label)
     assert(actual == expected, (label or "value") .. ": expected " .. tostring(expected) .. ", got " .. tostring(actual))
 end
 
-local function Context()
-    local c = { ended = {}, finished = 0, reason = "processing", states = {}, chainResets = 0 }
+local function Context(options)
+    local c = { ended = {}, finished = 0, reason = "processing", states = {}, chainResets = 0, reported = {}, logged = {} }
+    for key, value in pairs(options or {}) do c[key] = value end
     local e = setmetatable({}, { __index = _G })
     e._G = e
     e.SlashCmdList = {}
     e.GetRealZoneText = function() return "Zone" end
     e.GetTime = function() return 100 end
+    e.geterrorhandler = function() return function(err) table.insert(c.reported, tostring(err)) end end
     e.CreateFrame = function()
         local f = {}
-        function f:RegisterEvent(event) c.registered = c.registered or {}; c.registered[event] = true end
+        function f:RegisterEvent(event)
+            if event == c.unknownEvent then error("unknown event") end
+            c.registered = c.registered or {}; c.registered[event] = true
+        end
         function f:UnregisterEvent() end
         function f:UnregisterAllEvents() end
         function f:SetScript(_, handler) c.handlers = c.handlers or {}; table.insert(c.handlers, handler) end
@@ -35,9 +40,11 @@ local function Context()
     ns.Core.RegisterModule("Services", {
         RestoreAutomationFrames = function() end,
         CancelAutomationTimers = function() end,
-        PumpQuestCheck = function() end,
-        GetTiming = function(_, fallback) return fallback end,
-        Debug = function() end,
+        ScheduleContentCheck = function() end,
+        CancelScheduled = function() end,
+        DialogClosedFor = function() return 5 end,
+        NoteAutomation = function() end,
+        Debug = function(_, text) table.insert(c.logged, text) end,
     })
     ns.Core.RegisterModule("SafetyEngine", {
         IsBusy = function() return true end,
@@ -47,7 +54,9 @@ local function Context()
     })
     ns.Core.RegisterModule("QuestEngine", {
         OnQuestFinished = function() c.finished = c.finished + 1 end,
+        Initialize = c.questInitialize,
         OnQuestAcceptedSuccess = function() end,
+        OnQuestTurnedInSuccess = function() end,
         IsAcceptingQuest = function(questID) return questID == c.accepting end,
     })
     ns.Core.RegisterModule("GossipEngine", {
@@ -113,7 +122,7 @@ do
     local c = Context()
     local landed, closed
     c.ns.Core.RegisterModule("RewardEngine", { NoteTurnedIn = function(questID) landed = questID end,
-        NoteWindowClosed = function() closed = true end })
+        NoteWindowClosed = function() closed = true end, ResetProcessingFlag = function() end })
     c:Fire("QUEST_TURNED_IN", 100)
     Equal(landed, 100, "turned in")
     c:Fire("QUEST_FINISHED")
@@ -132,8 +141,38 @@ do
     assert(c.registered.GOSSIP_SHOW, "gossip events are registered")
     Equal(c.registered.GOSSIP_CONFIRM, nil, "GOSSIP_CONFIRM registered")
     Equal(c.registered.GOSSIP_CONFIRM_CANCEL, nil, "GOSSIP_CONFIRM_CANCEL registered")
-    Equal(c.ns.Constants.EVENTS.GOSSIP_CONFIRM, nil, "GOSSIP_CONFIRM event constant")
     Equal(c.ns.Constants.BYPASS_SAFETY_EVENTS.GOSSIP_CONFIRM_CANCEL, nil, "confirm-cancel gate bypass")
+end
+
+-- Our own errors reach the player's error handler, once each, and stop nothing else.
+do
+    local starts = 0
+    local c = Context({ questInitialize = function() starts = starts + 1; error("broken start") end })
+    Equal(starts, 1, "started once at login")
+    Equal(#c.reported, 1, "a failed start is reported once")
+    Equal(c.logged[1]:find("QuestEngine.Initialize failed:", 1, true), 1, "and logged by name")
+    assert(c.registered.GOSSIP_SHOW, "the other modules still get their events")
+    c.ns.Core.SetupEvents()
+    Equal(starts, 2, "switching JustQuest back on starts it again")
+
+    c = Context()
+    local quest = c.ns.Core.GetModule("QuestEngine")
+    quest.OnQuestLogUpdate = function() error("broken handler") end
+    c:Fire("QUEST_LOG_UPDATE")
+    Equal(#c.reported, 1, "a module handler's error")
+    Equal(c.logged[#c.logged]:find("QuestEngine.OnQuestLogUpdate failed:", 1, true), 1, "handler named")
+    quest.OnQuestFinished = function() error("broken finish") end
+    c:Fire("QUEST_FINISHED")
+    Equal(#c.reported, 2, "a Core handler's error")
+end
+
+-- One event name the client no longer knows costs only that event.
+do
+    local c = Context({ unknownEvent = "UPDATE_POSSESS_BAR" })
+    Equal(c.registered.UPDATE_POSSESS_BAR, nil, "refused event")
+    assert(c.registered.GOSSIP_SHOW and c.registered.QUEST_DETAIL and c.registered.PLAYER_TARGET_CHANGED, "the rest are registered")
+    c:Fire("QUEST_FINISHED")
+    Equal(c.finished, 1, "and handled")
 end
 
 print("PASS: modifier takeover spares the currency prompt; QUEST_FINISHED reaches QuestEngine; QUEST_ACCEPTED scope; no GOSSIP_CONFIRM handling")

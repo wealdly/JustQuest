@@ -5,7 +5,7 @@ assert(root, "Pass the JustQuest addon root")
 local function Context(forever)
     local c = { items = {}, selected = {}, halted = {}, logs = {}, choices = 2, now = 100, timers = {} }
     local e = setmetatable({}, { __index = _G })
-    local modules, ns = {}, { Core = {}, _stats = {} }
+    local modules, ns = {}, { Core = {} }
     c.env = e
     e._G = e
     e.WOW_PROJECT_CAMELOT = 99
@@ -203,7 +203,7 @@ Test("JustGear's verdict replaces item level and carries its wording", function(
         local c = Gear(forever, function(link)
             if link == "item:1" then
                 return { isUpgrade = true, reason = "class_stats_upgrade", pawnPercentUpgrade = 0.25,
-                    baselineScore = 40, upgradeText = "25% better" }
+                    upgradeText = "25% better" }
             end
             return { isUpgrade = false, reason = "class_stats_not_upgrade" }
         end)
@@ -211,7 +211,6 @@ Test("JustGear's verdict replaces item level and carries its wording", function(
         Equal(up.isUpgrade, true)
         Equal(up.reason, "class_stats_upgrade")
         Equal(up.pawnPercentUpgrade, 0.25)
-        Equal(up.baselineScore, 40)
         Equal(up.upgradeText, "25% better")
         local down = c:Compare("item:2", nil, 500)       -- far above it
         Equal(down.isUpgrade, false)
@@ -334,8 +333,8 @@ Test("halt chat says the reason once", function()
     local e = setmetatable({}, { __index = _G })
     e._G = e
     e.GetTime = function() return 100 end
-    e.LibStub = function() return {} end
-    local ns = { Core = {}, _stats = {} }
+    e.LibStub = function() return { Embed = function() end } end
+    local ns = { Core = {} }
     ns.Core.GetModule = function() return nil end
     ns.Core.ModuleGetter = function() return function() return nil end end
     ns.Core.RegisterModule = function() end
@@ -379,6 +378,34 @@ Test("white gear is judged by JustGear, not by what it sells for", function()
         Equal(Pick(forever, { ["item:1"] = Up(3, 5), ["item:2"] = NO },
             { { quality = 1, price = 10 }, { quality = 1, price = 50 } }), 1)
     end
+end)
+Test("a JustGear verdict without a clear yes or no is the player's call", function()
+    for _, forever in ipairs({ false, true }) do
+        for _, odd in ipairs({ {}, { upgrade = true }, { isUpgrade = "yes" }, { status = "new" } }) do
+            local picked, halted = Pick(forever, { ["item:1"] = odd, ["item:2"] = NO },
+                { { quality = 2, price = 10 }, { quality = 2, price = 50 } })
+            Equal(picked, nil)
+            Equal(halted, "gear_your_call")
+        end
+    end
+end)
+Test("a JustGear verdict with odd details still decides the pick", function()
+    for _, forever in ipairs({ false, true }) do
+        Equal(Pick(forever, { ["item:1"] = { isUpgrade = true, reason = "class_stats_upgrade",
+                pawnPercentUpgrade = "12", upgradeText = {} }, ["item:2"] = NO },
+            { { quality = 2, price = 10 }, { quality = 2, price = 50 } }), 1)
+    end
+end)
+Test("an error in one reward page does not silence the next", function()
+    local _, _, c = Pick(false, nil, { { quality = 1, class = 0, slot = "", price = 10 }, { quality = 1, class = 0, slot = "", price = 50 } },
+        function(context) context.env.GetNumQuestChoices = function() return context.choices end end)
+    c.selected = {}
+    local choices = c.env.GetNumQuestChoices
+    c.env.GetNumQuestChoices = function() error("changed API") end
+    Equal(pcall(c.reward.ProcessQuestReward, true), false)
+    c.env.GetNumQuestChoices = choices
+    c.reward.ProcessQuestReward(true)
+    Equal(c.selected[1], 2)
 end)
 Test("white gear JustGear leaves to the player is left to the player", function()
     for _, forever in ipairs({ false, true }) do

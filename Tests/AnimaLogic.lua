@@ -1,5 +1,5 @@
--- Verifies the anima power scorer against the REAL curated data in
--- Database/AnimaPowerDB.lua - 324 hand-scored entries and ~90 ordered patterns, where a
+-- Verifies the anima power scorer in Engines/DelveEngine.lua against the REAL curated data in
+-- Database/AnimaPowerDB.lua - the hand-scored entries and ordered patterns, where a
 -- transcription slip or a reordered pattern group fails silently: you don't get an error,
 -- you get a worse pick, or a trap power taken.
 --
@@ -10,10 +10,9 @@
 --      resolve to blocked, not to the damage score its first clause earns.
 --   3. The two modes are genuinely different value systems, not one list times a constant.
 --
--- Pure Lua, no WoW APIs, no framework. Run with any Lua 5.1+:
---     lua tools/anima_logic_check.lua
--- or, matching the syntax checker's interpreter:
---     python -c "import lupa.lua54 as l; l.LuaRuntime().execute(open('tools/anima_logic_check.lua').read())"
+-- Run in Lua 5.1: loadfile(thisFile)(justQuestRoot).
+local root = ...
+assert(root, "Pass the JustQuest addon root")
 
 local failures = 0
 local function check(name, got, want)
@@ -23,112 +22,47 @@ local function check(name, got, want)
     end
 end
 
--- Load the real data file. It takes (ADDON_NAME, JustQuest) as varargs and hangs itself off
--- JustQuest.Database, exactly as the .toc loads it.
-local JustQuest = {}
-local path = "Database/AnimaPowerDB.lua"
-local chunk = assert(loadfile(path), "cannot load " .. path .. " (run from the addon root)")
-chunk("JustQuest", JustQuest)
-local db = assert(JustQuest.Database and JustQuest.Database.AnimaPowerDB, "DB did not register")
-
--- Exactly the scan order and semantics used by ScoreOption in Engines/DelveEngine.lua.
-local PATTERN_ORDER = {
-    "penalties", "high_value", "movement", "phantasma", "aoe",
-    "damage", "utility", "survivability", "crowdcontrol", "low_value",
+-- Settings as the engine reads them: the master switch and the anima auto-select, nothing else.
+local settings = { torghast = { autoSelectPower = true, mode = "normal" } }
+local modules = {
+    Config = { Get = function(group, key)
+        if group == nil then return key == "enabled" end
+        return settings[group] and settings[group][key]
+    end },
 }
+local JustQuest = { Core = {
+    ModuleGetter = function(name) return function() return modules[name] end end,
+    RegisterModule = function(name, module) modules[name] = module end,
+    RegisterEvent = function(frame, event) frame:RegisterEvent(event) return true end,
+} }
 
-local DRAWBACK_WORDS = {
-    "reduc", "decreas", "lower", "less", "lose", "lost", "cannot", "no longer",
-    "unable", "prevent", "suffer", "slow", "die", "kill you",
-}
-local function HasDrawbackClause(text)
-    for _, lead in ipairs({ "but", "however" }) do
-        local at = 1
-        while true do
-            local s, e = text:find(lead, at, true)
-            if not s then break end
-            local before = (s > 1) and text:sub(s - 1, s - 1) or " "
-            if before:find("%A") and (text:sub(e + 1, e + 1)):find("%A") then
-                local clause = text:sub(e + 1, e + 160)
-                for _, w in ipairs(DRAWBACK_WORDS) do
-                    if clause:find(w, 1, true) then return true end
-                end
-            end
-            at = e + 1
-        end
-    end
-    return false
+local fire
+GetTime = function() return 100 end
+InCombatLockdown = function() return false end
+C_Timer = { After = function() end }
+CreateFrame = function()
+    return {
+        RegisterEvent = function() end,
+        SetScript = function(_, _, handler) fire = function(...) handler(nil, ...) end end,
+    }
 end
+
+for _, path in ipairs({ "Core/Constants.lua", "Database/AnimaPowerDB.lua", "Engines/DelveEngine.lua" }) do
+    assert(loadfile(root .. "/" .. path))("JustQuest", JustQuest)
+end
+local engine = modules.DelveEngine
+local db = assert(JustQuest.Database and JustQuest.Database.AnimaPowerDB, "DB did not register")
 
 -- Read from the DB, never copied. A local copy of these drifted out of sync with the engine
 -- once and the whole rarity section went on passing against numbers nothing used any more.
 local RARITY_SCORE = assert(db.RARITY_SCORE, "RARITY_SCORE missing from AnimaPowerDB")
-local POWER_TYPE   = assert(db.POWER_TYPE,   "POWER_TYPE missing from AnimaPowerDB")
-local TYPE_BONUS   = assert(db.TYPE_BONUS,   "TYPE_BONUS missing from AnimaPowerDB")
+local TYPE_BONUS = assert(db.TYPE_BONUS, "TYPE_BONUS missing from AnimaPowerDB")
 
+-- The engine's own scorer, score only (it also returns a reason). The floor reaches it the way
+-- the game sends it, and is set on every call so no case inherits another's.
 local function ScoreOption(option, mode, floorNum)
-    floorNum = floorNum or 1
-    local bands = (mode == "farming") and db.BANDS.FARMING or db.BANDS.NORMAL
-    local text = string.lower((option.header or "") .. " " .. (option.description or ""))
-
-    -- A drawback priced in for THIS mode waives both vetoes; needs an explicit listing and a
-    -- curated score for the mode.
-    local accepted = false
-    if option.spellID and db.DRAWBACK_ACCEPTED and db.DRAWBACK_ACCEPTED[option.spellID] == mode then
-        local ms = (mode == "farming") and db.SCORES_FARMING or db.SCORES_NORMAL
-        if ms and ms[option.spellID] and ms[option.spellID].priority then accepted = true end
-    end
-
-    -- Penalties before any score, curated or not.
-    if not accepted and HasDrawbackClause(text) then return nil end
-    if not accepted then
-        for i = 1, #db.PATTERNS.penalties do
-            if string.find(text, db.PATTERNS.penalties[i][1]) then return nil end
-        end
-    end
-
-    local spellID = option.spellID  -- spellID only; option.id is 0 on every real option
-    if spellID then
-        if (not accepted) and db.BLOCKED[spellID] then return nil end
-        local scores = (mode == "farming") and db.SCORES_FARMING or db.SCORES_NORMAL
-        local curated = scores and scores[spellID]
-        if curated and curated.priority then
-            if db.PER_FLOOR and db.PER_FLOOR[spellID] and floorNum > 1 then
-                local decay = math.min((floorNum - 1) * (db.PER_FLOOR_DECAY or 3),
-                                       db.PER_FLOOR_DECAY_MAX or 18)
-                return math.max(1, curated.priority - decay)
-            end
-            return curated.priority
-        end
-        -- Curated for the other mode only: floor, not the other mode's number.
-        local other = (mode == "farming") and db.SCORES_NORMAL or db.SCORES_FARMING
-        local elsewhere = other and other[spellID]
-        if elsewhere and elsewhere.priority then return bands.IGNORE_BELOW end
-    end
-
-    if spellID and db.MOVEMENT and db.MOVEMENT[spellID] then
-        return bands.MOVEMENT_GOOD or 70
-    end
-
-    for _, group in ipairs(PATTERN_ORDER) do
-        if group ~= "penalties" then
-            local list = db.PATTERNS[group]
-            if list then
-                for i = 1, #list do
-                    if string.find(text, list[i][1]) then
-                        if list[i][2] == "BLACKLISTED" then return nil end
-                        return bands[list[i][2]] or 0
-                    end
-                end
-            end
-        end
-    end
-    if option.rarity and RARITY_SCORE[option.rarity] then
-        local kind = option.typeArtID and POWER_TYPE[option.typeArtID]
-        local bonus = kind and (TYPE_BONUS[mode] or TYPE_BONUS.normal)[kind] or 0
-        return RARITY_SCORE[option.rarity] + bonus
-    end
-    return 0
+    fire("JAILERS_TOWER_LEVEL_UPDATE", floorNum)
+    return (engine._ScoreOption(option, mode))
 end
 
 -- === 1. Blocked powers are nil, not zero ==========================================
@@ -232,25 +166,39 @@ check("blocked still beats the cross-mode fallback",
 -- A Torghast power window must be answered to carry on, so refusing to pick does not spare the
 -- player a decision - it makes them click through options we already ranked. Handing back is
 -- reserved for the case where every option is BLOCKED, which is a genuine "which harm do I
--- accept" choice. Mirrors AcceptScoredPower.
-local function WouldTake(opts)  -- the floor deliberately plays no part here
-    -- Each entry is { score = n } or { blocked = true }; a sparse array of scores would make
-    -- ipairs stop at the first nil, which is a property of Lua tables and not of the engine
-    -- (BestOption walks option TABLES and scores each one).
-    local best, blockedCount = nil, 0
-    for _, o in ipairs(opts) do
-        if o.blocked then blockedCount = blockedCount + 1
-        elseif not best or o.score > best then best = o.score end
-    end
-    if not best then return nil, blockedCount end   -- everything blocked -> hand back
-    return best, blockedCount                        -- a safe option exists -> take it, floor or not
+-- accept" choice.
+local UTILITY_ART, OFFENSE_ART = 3446883, 3446882
+local function Low(rarity, art)  -- safe, and under the clearing floor
+    local option = { spellID = 999300 + rarity, description = blank, rarity = rarity, typeArtID = art }
+    check("rarity " .. rarity .. " option is under the floor",
+          ScoreOption(option, "normal") < db.BANDS.NORMAL.IGNORE_BELOW, true)
+    return option
+end
+local function Blocked()
+    return { spellID = 319041, description = blank, rarity = 3, typeArtID = OFFENSE_ART }
+end
+-- Offers the powers and returns the button the engine answered with (its position), or nil.
+local choiceID = 0
+local function Taken(...)
+    local options, sent = { ... }, nil
+    for i, option in ipairs(options) do option.buttons = { { id = i } } end
+    choiceID = choiceID + 1
+    C_PlayerChoice = {
+        GetCurrentPlayerChoiceInfo = function()
+            return { choiceID = choiceID, uiTextureKit = "jailerstower", options = options }
+        end,
+        SendPlayerChoiceResponse = function(id) sent = id end,
+    }
+    fire("PLAYER_CHOICE_UPDATE")
+    fire("PLAYER_CHOICE_CLOSE")
+    return sent
 end
 
-local B = { blocked = true }
-check("a safe option under the floor is still taken", (WouldTake({ {score=44}, {score=46} })), 46)
-check("the best safe option wins even when all are low", (WouldTake({ {score=20}, {score=44}, {score=31} })), 44)
-check("all-blocked hands back", (WouldTake({ B, B })), nil)
-check("a safe option beats blocked siblings", (WouldTake({ B, {score=44}, B })), 44)
+check("a safe option under the floor is still taken", Taken(Low(0, UTILITY_ART), Low(1, UTILITY_ART)), 2)
+check("the best safe option wins even when all are low",
+      Taken(Low(0, UTILITY_ART), Low(0), Low(1, UTILITY_ART)), 2)
+check("all-blocked hands back", Taken(Blocked(), Blocked()), nil)
+check("a safe option beats blocked siblings", Taken(Blocked(), Low(0, UTILITY_ART), Blocked()), 2)
 -- And the blocklist is what actually protects: a blocked power can never be "best".
 check("blocked never becomes the pick",
       ScoreOption({ spellID = 319041, description = blank, rarity = 3, typeArtID = 3446882 }, "farming"), nil)
@@ -416,6 +364,6 @@ print(string.format("checked %d normal / %d blocked entries",
 
 if failures > 0 then
     print(failures .. " FAILURES")
-    os.exit(1)
+    error("anima logic check failed", 0)  -- the runner counts only a raised error as a failure
 end
 print("anima logic check: clean")

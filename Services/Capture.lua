@@ -49,7 +49,7 @@ local lastWhy            -- { at, why }: the engines' newest reason for leaving 
 -- Rows
 -- ============================================================
 
-local function IsSecret(value) return issecretvalue and issecretvalue(value) or false end
+local function IsSecret(value) return GetServices().IsSecret(value) end
 
 -- One plain line. A secret value can't be compared, joined or saved, so it is replaced whole.
 local function Plain(value)
@@ -433,6 +433,7 @@ local function InstallHooks()
     hooked = true
     local function hook(owner, name, describe)
         local target = owner or _G
+        -- `owner` is nil for a global, and for an API table this client does not have.
         if type(target[name]) ~= "function" then return end
         local function after(...)
             if not session then return end
@@ -443,11 +444,7 @@ local function InstallHooks()
         end
         if owner then hooksecurefunc(owner, name, after) else hooksecurefunc(name, after) end
     end
-    InstallOtherHooks(function(owner, name, note)
-        local place = owner or _G
-        -- `owner` is nil for a global, and for an API table this client does not have.
-        if type(place[name]) == "function" then hook(owner, name, note) end
-    end)
+    InstallOtherHooks(hook)
     if C_GossipInfo then
         hook(C_GossipInfo, "SelectOption", function(id) return OptionText("gossipOptionID", id) end)
         hook(C_GossipInfo, "SelectOptionByIndex", function(index)
@@ -496,6 +493,15 @@ end
 -- Events and engine lines
 -- ============================================================
 
+-- One row per distinct error in a capture. Returns whether this one was new.
+local function RecordError(text)
+    if seenDetail["error|" .. text] then return false end
+    Remember("error|" .. text, true)
+    Count("errors")
+    Row("ERROR", text)
+    return true
+end
+
 -- Fed by Services.Debug. Also remembers why the open window was left alone, which is what a
 -- step by hand needs explained.
 local function EngineLine(module, message)
@@ -506,11 +512,7 @@ local function EngineLine(module, message)
 
     if module == "SafeCall" or module == "Timer" then
         if talk then Flag("error") end
-        if not seenDetail["error|" .. text] then
-            Remember("error|" .. text, true)
-            Count("errors")
-            Row("ERROR", text)
-        end
+        RecordError(text)
         return
     end
     NoteOtherLine(module, tostring(message), text)
@@ -544,10 +546,7 @@ local function CloseTalkWhenIdle()
 end
 
 local function InteractionName(value)
-    for name, id in pairs(Enum and Enum.PlayerInteractionType or {}) do
-        if id == value then return name end
-    end
-    return Plain(value)
+    return IsSecret(value) and Plain(value) or GetServices().InteractionName(value)
 end
 
 local handlers = {}
@@ -632,10 +631,10 @@ local function InstallErrorHandler()
     seterrorhandler(function(message, ...)
         if session and not IsSecret(message) and tostring(message):find(ADDON_NAME, 1, true) then
             local text = Plain(message)
-            if not seenDetail["error|" .. text] then
-                Remember("error|" .. text, true)
-                Count("errors")
-                Row("ERROR", text)
+            -- Core logs a failed handler just before it reports it here: already counted. Only the
+            -- start is compared, because a long engine line is cut.
+            local last = recent[#recent]
+            if not (last and last.text:find(text:sub(1, 200), 1, true)) and RecordError(text) then
                 SaveLines(Clock() - 5, LIMITS.DETAIL_LINES)
             end
         end
@@ -696,7 +695,7 @@ local function Begin()
     InstallHooks()
     InstallErrorHandler()
     eventFrame = eventFrame or CreateFrame("Frame")
-    for event in pairs(handlers) do pcall(eventFrame.RegisterEvent, eventFrame, event) end
+    for event in pairs(handlers) do JustQuest.Core.RegisterEvent(eventFrame, event) end
     eventFrame:SetScript("OnEvent", function(_, event, ...)
         if session then Booked(event, handlers[event], ...) end
     end)

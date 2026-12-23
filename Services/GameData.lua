@@ -18,48 +18,17 @@ local QUEST_TYPE_CHECKERS = {
         return C_QuestLog and C_QuestLog.IsWorldQuest and C_QuestLog.IsWorldQuest(questID) 
     end,
     
-    daily = function(questID) 
-        if not (C_QuestLog and C_QuestLog.GetLogIndexForQuestID) then
-            return false
-        end
-        
+    -- Daily, weekly or otherwise repeatable. The log knows which; before the quest is accepted
+    -- only IsRepeatableQuest does.
+    repeatable = function(questID)
         local logIndex = C_QuestLog.GetLogIndexForQuestID(questID)
-        if not logIndex then
-            return false
-        end
-        
-        local questInfo = C_QuestLog.GetInfo and C_QuestLog.GetInfo(logIndex)
-        if not questInfo then
-            return false
-        end
-        
-        local services = JustQuest.Core.GetModule("Services")
-        local dailyFreq = services and services.GetEnumValue("QuestFrequency", "Daily")
-        return dailyFreq and questInfo.frequency == dailyFreq
+        if not logIndex then return C_QuestLog.IsRepeatableQuest(questID) end
+        local info = C_QuestLog.GetInfo(logIndex)
+        local frequency = info and info.frequency
+        local F = Enum.QuestFrequency
+        return frequency ~= nil and (frequency == F.Daily or frequency == F.Weekly)
     end,
-    
-    weekly = function(questID)
-        if not (C_QuestLog and C_QuestLog.GetLogIndexForQuestID) then
-            -- No log API — use IsRepeatableQuest as broad fallback
-            return C_QuestLog and C_QuestLog.IsRepeatableQuest and C_QuestLog.IsRepeatableQuest(questID) or false
-        end
 
-        local logIndex = C_QuestLog.GetLogIndexForQuestID(questID)
-        if not logIndex then
-            -- Quest not yet in log (pre-accept): IsRepeatableQuest covers daily/weekly/repeatable.
-            -- Daily quests return false from the daily checker above, so weekly serves as the
-            -- catch-all repeatable gate for quests not yet accepted.
-            return C_QuestLog.IsRepeatableQuest and C_QuestLog.IsRepeatableQuest(questID) or false
-        end
-
-        local questInfo = C_QuestLog.GetInfo and C_QuestLog.GetInfo(logIndex)
-        if not questInfo then return false end
-
-        local services = JustQuest.Core.GetModule("Services")
-        local weeklyFreq = services and services.GetEnumValue("QuestFrequency", "Weekly")
-        return weeklyFreq and questInfo.frequency == weeklyFreq
-    end,
-    
     pvp = function(questID)
         local success, tagInfo = pcall(C_QuestLog.GetQuestTagInfo, questID)
         if success and tagInfo then
@@ -71,12 +40,6 @@ local QUEST_TYPE_CHECKERS = {
                 return true
             end
         end
-        return false
-    end,
-    
-    escort = function(questID)
-        -- No reliable API to identify escort quests in modern WoW.
-        -- QuestTag 85 = Heroic (not Escort) — matching it would block heroic dungeon quests.
         return false
     end,
     
@@ -92,8 +55,7 @@ local QUEST_TYPE_CHECKERS = {
 
 -- Ordered priority: most-specific type first.
 -- pvp before world so a PVP world quest gates on acceptPvP, not acceptRepeatable.
--- daily before weekly; weekly's pre-accept fallback (IsRepeatableQuest) catches both.
-local QUEST_TYPE_CHECK_ORDER = { "pvp", "profession", "escort", "world", "daily", "weekly" }
+local QUEST_TYPE_CHECK_ORDER = { "pvp", "profession", "world", "repeatable" }
 
 function GameData.GetQuestType(questID)
     if not questID then return "normal" end
@@ -124,23 +86,12 @@ function GameData.ExtractItemInfo(itemLink)
         return nil
     end
     
-    local itemInfo = {GetItemInfo(itemLink)}
-    if not itemInfo[1] then
-        return nil -- Not cached yet
-    end
-    
+    local name, _, quality, itemLevel, _, _, _, _, equipSlot, _, vendorPrice, classID, subclassID =
+        GetItemInfo(itemLink)
+    if not name then return nil end  -- not cached yet
+
     local services = JustQuest.Core.GetModule("Services")
-    local name, _, quality, itemLevel, reqLevel, _, _, _, equipSlot, _, vendorPrice, classID, subclassID =
-        itemInfo[1], itemInfo[2], itemInfo[3], itemInfo[4], itemInfo[5],
-        itemInfo[6], itemInfo[7], itemInfo[8], itemInfo[9], itemInfo[10], itemInfo[11],
-        itemInfo[12], itemInfo[13]
-
     local itemID = services and services.GetItemIDFromLink(itemLink)
-
-    -- Fallback if vendorPrice not available from GetItemInfo
-    if not vendorPrice and itemID then
-        vendorPrice = GameData.GetVendorPrice(itemID)
-    end
 
     -- Use effective item level from the link (accounts for bonus IDs on scaled quest rewards)
     local effectiveItemLevel = (C_Item and C_Item.GetDetailedItemLevelInfo and
@@ -164,7 +115,6 @@ function GameData.ExtractItemInfo(itemLink)
         name = name,
         quality = quality,
         itemLevel = effectiveItemLevel,
-        requiredLevel = reqLevel,
         equipSlot = equipSlot,
         classID = classID,
         isEquippable = GameData.IsGearSlot(equipSlot),
@@ -179,7 +129,6 @@ function GameData.ExtractItemInfo(itemLink)
         armorSubclass = (classID == IC.ARMOR and equipSlot ~= "INVTYPE_CLOAK"
                         and subclassID and subclassID >= 1 and subclassID <= 4)
                         and subclassID or nil,
-        isWeapon = classID == IC.WEAPON,
     }
 end
 
@@ -209,7 +158,6 @@ function GameData.GetCurrentEquippedLevel(equipSlot)
         return 0 
     end
     
-    -- Handle single slot
     if type(slots) == "number" then
         return GameData.GetEquippedItemLevel(slots)
     end
@@ -219,20 +167,16 @@ function GameData.GetCurrentEquippedLevel(equipSlot)
         return GameData.GetEquippedItemLevel(16)
     end
 
-    -- Handle multiple slots (rings, trinkets) - get lowest; a free one takes the item as it is
-    if type(slots) == "table" then
-        local lowest = nil
-        for _, slotID in ipairs(slots) do
-            if not GetInventoryItemLink("player", slotID) then return 0 end
-            local level = GameData.GetEquippedItemLevel(slotID)
-            if level > 0 and (not lowest or level < lowest) then
-                lowest = level
-            end
+    -- Several slots (rings, trinkets): the lowest; a free one takes the item as it is
+    local lowest = nil
+    for _, slotID in ipairs(slots) do
+        if not GetInventoryItemLink("player", slotID) then return 0 end
+        local level = GameData.GetEquippedItemLevel(slotID)
+        if level > 0 and (not lowest or level < lowest) then
+            lowest = level
         end
-        return lowest or 0
     end
-    
-    return 0
+    return lowest or 0
 end
 
 -- Whether a slot this item goes in is really empty. A worn item whose level can't be read also
@@ -338,20 +282,10 @@ function GameData.IsSignificantReward(choiceIndex)
         return false 
     end
     
-    local itemInfo = {GetItemInfo(itemLink)}
-    if not itemInfo[1] then 
-        return false
-    end
-    
-    local name, _, quality, itemLevel, reqLevel, _, _, _, equipSlot, _, _, _, _, bindType = 
-        itemInfo[1], itemInfo[2], itemInfo[3], itemInfo[4], itemInfo[5], 
-        itemInfo[6], itemInfo[7], itemInfo[8], itemInfo[9], itemInfo[10], itemInfo[11], itemInfo[12], itemInfo[13], itemInfo[14]
-    
-    local isEquippable = GameData.IsGearSlot(equipSlot)
-    if not isEquippable then 
-        return false 
-    end
-    
+    local name, _, quality, itemLevel, reqLevel, _, _, _, equipSlot, _, _, _, _, bindType =
+        GetItemInfo(itemLink)
+    if not name or not GameData.IsGearSlot(equipSlot) then return false end
+
     local playerLevel = UnitLevel("player")
     if reqLevel and reqLevel > playerLevel then 
         return false 
@@ -375,7 +309,7 @@ function GameData.IsSignificantReward(choiceIndex)
                     "Significant reward: %s (BoE ilvl %d >= equipped avg %d)",
                     name, itemLevel, playerEquippedIlvl))
             end
-            return true, string.format("BoE item with auction value: %s", name)
+            return true
         end
     end
     
@@ -385,7 +319,7 @@ function GameData.IsSignificantReward(choiceIndex)
         if services then
             services.Debug("Rewards", string.format("Significant reward: %s (Legendary/Artifact quality %d)", name, quality))
         end
-        return true, string.format("legendary/artifact item: %s", name)
+        return true
     end
     
     -- Epic (q4) NOT significant — common in modern WoW, ilvl comparison handles upgrades
@@ -394,28 +328,18 @@ function GameData.IsSignificantReward(choiceIndex)
 end
 
 -- ============================================================
--- Class and Profession Helpers
+-- Tooltips, requirements and hands
 -- ============================================================
 
--- Surfaced tooltip lines for an item link, or nil when the data isn't available yet.
--- The nil is meaningful: a caller that caches a verdict must not record one built from
--- missing data. Every tooltip read goes through here so the surfacing rules — which have
--- moved more than once — live in exactly one place.
-local function SurfacedLines(ok, data)
+local function ReadLines(ok, data)
     if not ok or type(data) ~= "table" or type(data.lines) ~= "table" then return nil end
-
-    -- Older shapes need the args surfaced before the fields are readable.
-    if TooltipUtil and TooltipUtil.SurfaceArgs then
-        pcall(TooltipUtil.SurfaceArgs, data)
-        for _, line in ipairs(data.lines) do pcall(TooltipUtil.SurfaceArgs, line) end
-    end
-
     return data.lines
 end
 
+-- Tooltip lines for an item link, or nil when the data is not available yet.
 function GameData.TooltipLines(itemLink)
     if not (itemLink and C_TooltipInfo and C_TooltipInfo.GetHyperlink) then return nil end
-    return SurfacedLines(pcall(C_TooltipInfo.GetHyperlink, itemLink))
+    return ReadLines(pcall(C_TooltipInfo.GetHyperlink, itemLink))
 end
 
 -- Same, for the item actually sitting in a bag slot. Not interchangeable with the hyperlink
@@ -423,35 +347,7 @@ end
 -- picked stops reading as locked.
 function GameData.BagTooltipLines(bagID, slotID)
     if not (bagID and slotID and C_TooltipInfo and C_TooltipInfo.GetBagItem) then return nil end
-    return SurfacedLines(pcall(C_TooltipInfo.GetBagItem, bagID, slotID))
-end
-
--- Everything that stops the player using an item. Required level is checked directly
--- because it's certain and cheap; the rest — class, armour proficiency, faction,
--- profession — comes from red tooltip text, which is the game's own verdict and needs no
--- table maintained against it. Anything unexpected degrades to "no requirement failed",
--- so a false "usable" is never worse than the behaviour this replaced.
-function GameData.ItemFailsARequirement(itemLink, tooltipLines)
-    if not itemLink then return false end
-
-    local minLevel = select(5, C_Item.GetItemInfo(itemLink))
-    if minLevel and minLevel > (UnitLevel("player") or 0) then return true end
-
-    if GameData.LacksProficiency(itemLink) then return true end
-
-    local lines = tooltipLines or GameData.TooltipLines(itemLink)
-    if not lines then return false end
-
-    -- Both columns: the weapon / armour type a character can't use is the RIGHT-hand text of
-    -- the slot line ("Ranged ... Bow"), and reading only the left let unusable bows through.
-    local function IsRed(c)
-        -- RED_FONT_COLOR is (1, 0.125, 0.125); compare loosely rather than exactly.
-        return c and c.r and c.g and c.b and c.r > 0.9 and c.g < 0.2 and c.b < 0.2
-    end
-    for _, line in ipairs(lines) do
-        if IsRed(line.leftColor) or IsRed(line.rightColor) then return true end
-    end
-    return false
+    return ReadLines(pcall(C_TooltipInfo.GetBagItem, bagID, slotID))
 end
 
 -- WoW Forever trains weapon and armour skills, vanilla-style: a warrior can't fire a bow until a
@@ -466,31 +362,50 @@ local WEAPON_PROFICIENCY = {
 local ARMOR_PROFICIENCY = { [1] = 9078, [2] = 9077, [3] = 8737, [4] = 750, [6] = 9116 }
 local CLOTH_PROFICIENCY = 9078  -- every Forever class knows it (class mask 1503)
 
--- The proficiency spell this item needs and the character lacks, or nil.
-local function MissingProficiency(itemLink)
-    if not (itemLink and JustQuest.Constants.IS_FOREVER and IsPlayerSpell) then return nil end
+-- Whether the character has not been taught to use this type of weapon or armour.
+local function LacksProficiency(itemLink)
+    if not (itemLink and JustQuest.Constants.IS_FOREVER and IsPlayerSpell) then return false end
     -- Every class knows Cloth. If it reads as unknown, this client isn't reporting passive
     -- proficiencies at all — and hiding every weapon on the strength of that would be far worse
     -- than the occasional unusable bow, so the check stands down.
-    if not IsPlayerSpell(CLOTH_PROFICIENCY) then return nil end
+    if not IsPlayerSpell(CLOTH_PROFICIENCY) then return false end
 
     local ok, _, _, _, _, _, classID, subclassID = pcall(C_Item.GetItemInfoInstant, itemLink)
-    if not ok then return nil end
+    if not ok then return false end
     local IC = JustQuest.Constants.ITEM_CLASS
     local spell = (classID == IC.WEAPON and WEAPON_PROFICIENCY[subclassID])
                or (classID == IC.ARMOR and ARMOR_PROFICIENCY[subclassID])
-    if spell and not IsPlayerSpell(spell) then return spell end
-    return nil
+    return (spell and not IsPlayerSpell(spell)) or false
 end
 
-function GameData.LacksProficiency(itemLink)
-    return MissingProficiency(itemLink) ~= nil
+-- Everything that stops the player using an item. Required level is checked directly
+-- because it's certain and cheap; the rest — class, armour proficiency, faction,
+-- profession — comes from red tooltip text, which is the game's own verdict and needs no
+-- table maintained against it. Anything unexpected degrades to "no requirement failed",
+-- so a false "usable" is never worse than the behaviour this replaced.
+function GameData.ItemFailsARequirement(itemLink)
+    if not itemLink then return false end
+
+    local minLevel = select(5, C_Item.GetItemInfo(itemLink))
+    if minLevel and minLevel > (UnitLevel("player") or 0) then return true end
+
+    if LacksProficiency(itemLink) then return true end
+
+    local lines = GameData.TooltipLines(itemLink)
+    if not lines then return false end
+
+    -- Both columns: the weapon / armour type a character can't use is the RIGHT-hand text of
+    -- the slot line ("Ranged ... Bow"), and reading only the left let unusable bows through.
+    local function IsRed(c)
+        -- RED_FONT_COLOR is (1, 0.125, 0.125); compare loosely rather than exactly.
+        return c and c.r and c.g and c.b and c.r > 0.9 and c.g < 0.2 and c.b < 0.2
+    end
+    for _, line in ipairs(lines) do
+        if IsRed(line.leftColor) or IsRed(line.rightColor) then return true end
+    end
+    return false
 end
 
--- Whether a one-handed weapon competes for the off-hand slot at all. Only for a character who
--- can dual wield, and only against another weapon or an empty hand: a shield or held-in-off-hand
--- item is a different kind of gear, not a weaker weapon. Without this a caster was offered a
--- mace for their off-hand frill (an equip that fails), and a tank a sword for their shield.
 -- Profession tools that happen to be weapons. They have weapon damage, so a damage scorer rates
 -- the Mining Pick above a starting sword — but equipping one is never the point of carrying it.
 -- Two signals: the "Miscellaneous" weapon subclass, which on WoW Forever holds exactly the four
@@ -532,6 +447,10 @@ function GameData.MainHandBlocksOffHand()
     return true
 end
 
+-- Whether a one-handed weapon competes for the off-hand slot at all. Only for a character who
+-- can dual wield, and only against another weapon or an empty hand: a shield or held-in-off-hand
+-- item is a different kind of gear, not a weaker weapon. Without this a caster was offered a
+-- mace for their off-hand frill (an equip that fails), and a tank a sword for their shield.
 function GameData.OneHanderFitsOffHand()
     if not (CanDualWield and CanDualWield()) then return false end
     local off = GetInventoryItemLink("player", 17)
@@ -541,11 +460,11 @@ function GameData.OneHanderFitsOffHand()
     return ok and classID == JustQuest.Constants.ITEM_CLASS.WEAPON
 end
 
--- Is there no hand free for this item in the off-hand slot? dest defaults to where the item
--- type goes. An "Off Hand" weapon needs a hand that can hold a weapon (the test a one-hander gets
--- for that slot); anything else there only has to avoid knocking a two-hander off.
-function GameData.OffHandBlocked(invType, dest)
-    if (dest or JustQuest.Constants.EQUIPMENT_SLOTS[invType]) ~= 17 then return false end
+-- Is there no hand free for this item in the off-hand slot? An "Off Hand" weapon needs a hand
+-- that can hold a weapon (the test a one-hander gets for that slot); anything else there only has
+-- to avoid knocking a two-hander off.
+function GameData.OffHandBlocked(invType)
+    if JustQuest.Constants.EQUIPMENT_SLOTS[invType] ~= 17 then return false end
     if invType == "INVTYPE_WEAPONOFFHAND" then return not GameData.OneHanderFitsOffHand() end
     return GameData.MainHandBlocksOffHand()
 end
@@ -560,32 +479,6 @@ function GameData.CanPlayerUseItem(itemLink)
     -- reads false there. Gear that passed the requirement read above is usable.
     if services.SafeCall(IsEquippableItem, itemLink) then return true end
     return services.SafeCall(IsUsableItem, itemLink) or false
-end
-
--- ============================================================
--- Currency and Economy
--- ============================================================
-
-function GameData.GetVendorPrice(itemID)
-    if not itemID then return 0 end
-    return select(11, GetItemInfo(itemID)) or 0
-end
-
--- ============================================================
--- Quest Log Helpers
--- ============================================================
-
-function GameData.IsQuestComplete(questID)
-    if not questID then return false end
-    
-    local success, isComplete = pcall(C_QuestLog.IsComplete, questID)
-    if success and isComplete then return true end
-    
-    local logIndex = C_QuestLog and C_QuestLog.GetLogIndexForQuestID(questID)
-    if not logIndex then return false end
-    
-    local questInfo = C_QuestLog.GetInfo(logIndex)
-    return questInfo and questInfo.isComplete
 end
 
 -- ============================================================

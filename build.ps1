@@ -65,15 +65,6 @@ try {
     $libsDest = Join-Path $outputDir "Libs"
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "Libs") -Destination $libsDest -Recurse -Force
 
-    # AceGUI-3.0-SharedMediaWidgets has a legitimate same-named subfolder - skip it.
-    Get-ChildItem -LiteralPath $libsDest -Directory | ForEach-Object {
-        $nested = Join-Path $_.FullName $_.Name
-        if ((Test-Path -LiteralPath $nested) -and $_.Name -ne "AceGUI-3.0-SharedMediaWidgets") {
-            Write-Host "  Removing duplicate: Libs/$($_.Name)/$($_.Name)" -ForegroundColor Yellow
-            Remove-Item -LiteralPath $nested -Recurse -Force
-        }
-    }
-
     # Create ZIP with forward slashes for macOS/Linux compatibility.
     Write-Host "Creating ZIP archive..." -ForegroundColor Cyan
     Add-Type -AssemblyName System.IO.Compression.FileSystem

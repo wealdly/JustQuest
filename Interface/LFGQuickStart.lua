@@ -4,7 +4,7 @@ local ADDON_NAME, JustQuest = ...
 
 local LFGQuickStart = {}
 local QUESTING_CATEGORY = 1
-local QUICK_EXIT_PLAYSTYLE = Enum.LFGEntryGeneralPlaystyle.Learning
+local QUICK_EXIT_PLAYSTYLE = Enum.LFGEntryGeneralPlaystyle and Enum.LFGEntryGeneralPlaystyle.Learning
 local QUICK_EXIT_LEAVE_DELAY = 0.2
 local QUICK_EXIT_SUCCESS_MESSAGE = "Exit successful."
 local QUICK_EXIT_COUNTDOWN_MESSAGE = "Exit initiated. Blizzard will show the instance ejection countdown."
@@ -100,28 +100,23 @@ local function HasActiveListing()
     return C_LFGList and C_LFGList.HasActiveEntryInfo and C_LFGList.HasActiveEntryInfo() and true or false
 end
 
-local function FailQuickExit(stage, debugMessage, userMessage, options)
-    options = options or {}
+-- cleanup: "close" also closes the Group Finder the exit opened; "disarm" does that and stops the
+-- leave listener.
+local function FailQuickExit(stage, debugMessage, userMessage, cleanup)
+    PrintQuickExitDebug(stage, debugMessage, true)
 
-    if stage and debugMessage then
-        PrintQuickExitDebug(stage, debugMessage, true)
-    end
-
-    if options.unregisterEvents then
+    if cleanup == "disarm" then
         UnregisterQuickExitEvents()
     end
 
-    if options.closeWindows then
+    if cleanup then
         CloseQuickExitWindows()
     else
         -- Whatever failed, the Group Finder is not left invisible and unclickable.
         RestoreQuickExitWindows()
     end
 
-    if userMessage then
-        ShowQuickExitResult(userMessage, QUICK_EXIT_WARN_COLOR)
-    end
-
+    ShowQuickExitResult(userMessage, QUICK_EXIT_WARN_COLOR)
     return false
 end
 
@@ -180,12 +175,9 @@ end
 -- ============================================================
 
 local function ScheduleQuickExitLeaveAfterList(services)
-    local debugMsg = services and services.Debug or function() end
-
     services.ScheduleOnce("lfg_quick_exit_leave_party", QUICK_EXIT_LEAVE_DELAY, function()
         local leaveSuccess, leaveErr = pcall(C_PartyInfo.LeaveParty)
         if not leaveSuccess then
-            debugMsg("LFGQuickStart", "LeaveParty after listing failed: " .. tostring(leaveErr))
             FailQuickExit("EVENT_LEAVE", "LeaveParty after listing failed: " .. tostring(leaveErr), "Exit failed. Could not start the instance-exit countdown.")
             return
         end
@@ -210,12 +202,11 @@ local function BeginQuickExitLeaveAfterList(services)
     end
 
     UnregisterQuickExitEvents()
-    quickExitEventFrame:RegisterEvent("LFG_LIST_ACTIVE_ENTRY_UPDATE")
-    quickExitEventFrame:RegisterEvent("LFG_LIST_ENTRY_CREATION_FAILED")
+    JustQuest.Core.RegisterEvent(quickExitEventFrame, "LFG_LIST_ACTIVE_ENTRY_UPDATE")
+    JustQuest.Core.RegisterEvent(quickExitEventFrame, "LFG_LIST_ENTRY_CREATION_FAILED")
     quickExitEventFrame:SetScript("OnEvent", function(self, event)
         if event == "LFG_LIST_ENTRY_CREATION_FAILED" then
-            UnregisterQuickExitEvents()
-            FailQuickExit("EVENT_LIST", "LFG_LIST_ENTRY_CREATION_FAILED", "Exit failed. Blizzard rejected the quick-exit listing.", { closeWindows = true })
+            FailQuickExit("EVENT_LIST", "LFG_LIST_ENTRY_CREATION_FAILED", "Exit failed. Blizzard rejected the quick-exit listing.", "disarm")
             return
         end
 
@@ -237,7 +228,7 @@ local function AbortPreparedQuickExit(reason)
         pcall(nameBox.ClearFocus, nameBox)
     end
 
-    return FailQuickExit("ABORT", reason, "Exit cancelled.", { closeWindows = true, unregisterEvents = true })
+    return FailQuickExit("ABORT", reason, "Exit cancelled.", "disarm")
 end
 
 PrintQuickExitDebug = function(stage, message, isFailure)
@@ -309,28 +300,32 @@ CloseQuickExitWindows = function()
     end
 end
 
-local function ApplyQuickExitDefaultsNow(services, entryCreation)
-    local debugMsg = services and services.Debug or function() end
+local function SelectQuickExitPlaystyle(entryCreation)
+    if not QUICK_EXIT_PLAYSTYLE then
+        PrintQuickExitDebug("DOWN_DEFAULTS", "Playstyle unavailable", true)
+        return
+    end
 
+    local selectSuccess, selectErr = pcall(LFGListEntryCreation_OnPlayStyleSelectedInternal, entryCreation, QUICK_EXIT_PLAYSTYLE)
+    if not selectSuccess then
+        PrintQuickExitDebug("DOWN_DEFAULTS", "Playstyle selection failed: " .. tostring(selectErr), true)
+    elseif entryCreation.PlayStyleDropdown then
+        local updateSuccess, updateErr = pcall(entryCreation.PlayStyleDropdown.Update, entryCreation.PlayStyleDropdown)
+        if not updateSuccess then
+            PrintQuickExitDebug("DOWN_DEFAULTS", "Playstyle dropdown update failed: " .. tostring(updateErr), true)
+        end
+    end
+end
+
+local function ApplyQuickExitDefaultsNow(entryCreation)
     if entryCreation.PrivateGroup and entryCreation.PrivateGroup.CheckButton then
         local privateSuccess, privateErr = pcall(entryCreation.PrivateGroup.CheckButton.SetChecked, entryCreation.PrivateGroup.CheckButton, true)
         if not privateSuccess then
-            debugMsg("LFGQuickStart", "PrivateGroup:SetChecked failed: " .. tostring(privateErr))
             PrintQuickExitDebug("DOWN_DEFAULTS", "Private toggle failed: " .. tostring(privateErr), true)
         end
     end
 
-    local playstyleSuccess, playstyleErr = pcall(LFGListEntryCreation_OnPlayStyleSelectedInternal, entryCreation, QUICK_EXIT_PLAYSTYLE)
-    if not playstyleSuccess then
-        debugMsg("LFGQuickStart", "Playstyle selection failed: " .. tostring(playstyleErr))
-        PrintQuickExitDebug("DOWN_DEFAULTS", "Playstyle selection failed: " .. tostring(playstyleErr), true)
-    elseif entryCreation.PlayStyleDropdown then
-        local dropdownUpdateSuccess, dropdownUpdateErr = pcall(entryCreation.PlayStyleDropdown.Update, entryCreation.PlayStyleDropdown)
-        if not dropdownUpdateSuccess then
-            debugMsg("LFGQuickStart", "PlayStyleDropdown:Update failed: " .. tostring(dropdownUpdateErr))
-            PrintQuickExitDebug("DOWN_DEFAULTS", "Playstyle dropdown update failed: " .. tostring(dropdownUpdateErr), true)
-        end
-    end
+    SelectQuickExitPlaystyle(entryCreation)
 
     if C_LFGList and C_LFGList.SetEntryTitle and entryCreation.selectedActivity and entryCreation.selectedGroup then
         local titleSuccess, titleErr = pcall(
@@ -341,7 +336,6 @@ local function ApplyQuickExitDefaultsNow(services, entryCreation)
             entryCreation.generalPlaystyle
         )
         if not titleSuccess then
-            debugMsg("LFGQuickStart", "SetEntryTitle failed: " .. tostring(titleErr))
             PrintQuickExitDebug("DOWN_DEFAULTS", "SetEntryTitle failed: " .. tostring(titleErr), true)
         end
     else
@@ -350,7 +344,6 @@ local function ApplyQuickExitDefaultsNow(services, entryCreation)
 
     local validStateSuccess, validStateErr = pcall(LFGListEntryCreation_UpdateValidState, entryCreation)
     if not validStateSuccess then
-        debugMsg("LFGQuickStart", "UpdateValidState after quick-exit defaults failed: " .. tostring(validStateErr))
         PrintQuickExitDebug("DOWN_DEFAULTS", "UpdateValidState failed: " .. tostring(validStateErr), true)
     end
 end
@@ -422,37 +415,37 @@ local function PrepareQuickExitOnMouseDown()
 
     local showSuccess, showErr = pcall(PVEFrame_ShowFrame, "GroupFinderFrame", "LFGListPVEStub")
     if not showSuccess then
-        -- closeWindows restores the Group Finder's visibility, or it would stay invisible.
-        return FailQuickExit("DOWN_OPEN", "PVEFrame_ShowFrame failed: " .. tostring(showErr), "Exit failed. Could not open the quick-exit fallback.", { closeWindows = true })
+        -- "close" restores the Group Finder's visibility, or it would stay invisible.
+        return FailQuickExit("DOWN_OPEN", "PVEFrame_ShowFrame failed: " .. tostring(showErr), "Exit failed. Could not open the quick-exit fallback.", "close")
     end
 
     local panel = LFGListFrame and LFGListFrame.CategorySelection
     local entryCreation = LFGListFrame and LFGListFrame.EntryCreation
     if not panel or not entryCreation then
-        return FailQuickExit("DOWN_OPEN", "LFGList CategorySelection/EntryCreation not ready", "Exit failed. Quick-exit UI was not ready.", { closeWindows = true })
+        return FailQuickExit("DOWN_OPEN", "LFGList CategorySelection/EntryCreation not ready", "Exit failed. Quick-exit UI was not ready.", "close")
     end
 
     local categorySuccess, categoryErr = pcall(LFGListCategorySelection_SelectCategory, panel, QUESTING_CATEGORY, 0)
     if not categorySuccess then
-        return FailQuickExit("DOWN_CATEGORY", "SelectCategory failed: " .. tostring(categoryErr), "Exit failed. Could not configure fallback category.", { closeWindows = true })
+        return FailQuickExit("DOWN_CATEGORY", "SelectCategory failed: " .. tostring(categoryErr), "Exit failed. Could not configure fallback category.", "close")
     end
 
     local showEntrySuccess, showEntryErr = pcall(LFGListEntryCreation_Show, entryCreation, LFGListFrame.baseFilters, QUESTING_CATEGORY, 0)
     if not showEntrySuccess then
-        return FailQuickExit("DOWN_ENTRY", "EntryCreation_Show failed: " .. tostring(showEntryErr), "Exit failed. Could not configure fallback entry.", { closeWindows = true })
+        return FailQuickExit("DOWN_ENTRY", "EntryCreation_Show failed: " .. tostring(showEntryErr), "Exit failed. Could not configure fallback entry.", "close")
     end
 
-    ApplyQuickExitDefaultsNow(services, entryCreation)
+    ApplyQuickExitDefaultsNow(entryCreation)
 
     local listButton = entryCreation.ListGroupButton
     if not listButton then
-        return FailQuickExit("DOWN_ARM", "ListGroupButton missing", "Exit failed. Fallback action button was unavailable.", { closeWindows = true, unregisterEvents = true })
+        return FailQuickExit("DOWN_ARM", "ListGroupButton missing", "Exit failed. Fallback action button was unavailable.", "disarm")
     end
 
     local isListEnabled = listButton:IsEnabled()
     PrintQuickExitDebug("DOWN_ARM", "ListGroupButton enabled=" .. tostring(isListEnabled))
     if not isListEnabled then
-        return FailQuickExit("DOWN_ARM", "ListGroupButton disabled after defaults", "Exit failed. Fallback action is currently disabled.", { closeWindows = true, unregisterEvents = true })
+        return FailQuickExit("DOWN_ARM", "ListGroupButton disabled after defaults", "Exit failed. Fallback action is currently disabled.", "disarm")
     end
 
     BeginQuickExitLeaveAfterList(services)
@@ -463,7 +456,6 @@ end
 
 local function ExecuteQuickExitOnMouseUp()
     local services = JustQuest.Core.GetModule("Services")
-    local debugMsg = services and services.Debug or function() end
 
     local action = quickExitMouseUpAction
     quickExitMouseUpAction = nil
@@ -479,30 +471,26 @@ local function ExecuteQuickExitOnMouseUp()
 
     PrintQuickExitDebug("UP_INIT", "Executing action=" .. tostring(action))
 
-    if action ~= "list_then_leave" then
-        return FailQuickExit("UP_INIT", "Unknown action: " .. tostring(action), "Exit failed. Unknown quick-exit action.")
-    end
-
     local entryCreation = LFGListFrame and LFGListFrame.EntryCreation
     if not entryCreation then
-        return FailQuickExit("UP_LIST", "EntryCreation unavailable on mouse up", "Exit failed. Fallback entry is unavailable.", { closeWindows = true, unregisterEvents = true })
+        return FailQuickExit("UP_LIST", "EntryCreation unavailable on mouse up", "Exit failed. Fallback entry is unavailable.", "disarm")
     end
 
     local listButton = entryCreation.ListGroupButton
     if not listButton then
-        return FailQuickExit("UP_LIST", "ListGroupButton missing on mouse up", "Exit failed. Could not trigger fallback action.", { closeWindows = true, unregisterEvents = true })
+        return FailQuickExit("UP_LIST", "ListGroupButton missing on mouse up", "Exit failed. Could not trigger fallback action.", "disarm")
     end
 
     if not listButton:IsEnabled() then
-        return FailQuickExit("UP_LIST", "ListGroupButton disabled on mouse up", "Exit failed. Fallback action is disabled.", { closeWindows = true, unregisterEvents = true })
+        return FailQuickExit("UP_LIST", "ListGroupButton disabled on mouse up", "Exit failed. Fallback action is disabled.", "disarm")
     end
 
     local clickSuccess, clickErr = pcall(listButton.Click, listButton)
     if not clickSuccess then
-        debugMsg("LFGQuickStart", "ListGroupButton:Click failed on mouse up: " .. tostring(clickErr))
+        PrintQuickExitDebug("UP_LIST", "ListGroupButton click failed: " .. tostring(clickErr), true)
         local listSuccess, listErr = pcall(LFGListEntryCreation_ListGroup, entryCreation)
         if not listSuccess then
-            return FailQuickExit("UP_LIST", "Button click and ListGroup fallback both failed: " .. tostring(listErr), "Exit failed. Could not list fallback group.", { closeWindows = true, unregisterEvents = true })
+            return FailQuickExit("UP_LIST", "Button click and ListGroup fallback both failed: " .. tostring(listErr), "Exit failed. Could not list fallback group.", "disarm")
         end
 
         PrintQuickExitDebug("UP_LIST", "ListGroup fallback succeeded")
@@ -515,7 +503,7 @@ local function ExecuteQuickExitOnMouseUp()
     local workingCover = entryCreation.WorkingCover
     local listenerArmed = IsQuickExitListenerArmed()
     if listenerArmed and workingCover and not workingCover:IsShown() and not HasActiveListing() then
-        return FailQuickExit("UP_LIST", "CreateListing refused the request", "Exit failed. Could not list fallback group.", { closeWindows = true, unregisterEvents = true })
+        return FailQuickExit("UP_LIST", "CreateListing refused the request", "Exit failed. Could not list fallback group.", "disarm")
     end
 
     if services and services.ScheduleOnce and listenerArmed then
@@ -531,7 +519,7 @@ local function ExecuteQuickExitOnMouseUp()
                 return
             end
 
-            FailQuickExit("UP_WAIT", "Timed out waiting for LFG_LIST_ACTIVE_ENTRY_UPDATE", "Exit failed. The quick-exit listing was never created.", { closeWindows = true, unregisterEvents = true })
+            FailQuickExit("UP_WAIT", "Timed out waiting for LFG_LIST_ACTIVE_ENTRY_UPDATE", "Exit failed. The quick-exit listing was never created.", "disarm")
         end)
     end
 
@@ -617,11 +605,11 @@ local function EnsureQuickExitVisibilityWatcher()
     end
 
     quickExitVisibilityFrame = CreateFrame("Frame")
-    quickExitVisibilityFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
-    quickExitVisibilityFrame:RegisterEvent("ZONE_CHANGED_NEW_AREA")
-    quickExitVisibilityFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
-    quickExitVisibilityFrame:RegisterEvent("PLAYER_REGEN_DISABLED")
-    quickExitVisibilityFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+    JustQuest.Core.RegisterEvent(quickExitVisibilityFrame, "PLAYER_ENTERING_WORLD")
+    JustQuest.Core.RegisterEvent(quickExitVisibilityFrame, "ZONE_CHANGED_NEW_AREA")
+    JustQuest.Core.RegisterEvent(quickExitVisibilityFrame, "GROUP_ROSTER_UPDATE")
+    JustQuest.Core.RegisterEvent(quickExitVisibilityFrame, "PLAYER_REGEN_DISABLED")
+    JustQuest.Core.RegisterEvent(quickExitVisibilityFrame, "PLAYER_REGEN_ENABLED")
     quickExitVisibilityFrame:SetScript("OnEvent", function()
         UpdateQuickExitButtonVisibility()
     end)
@@ -690,10 +678,6 @@ local function CreateQuickExitButton()
 
     -- The game's own red panel button, so it reads as part of the UI.
     local button = CreateFrame("Button", "JustQuestQuickExitButton", UIParent, "UIPanelButtonTemplate")
-    if not button then
-        return
-    end
-
     quickExitButton = button
     button:SetSize(56, 22)
     if config and config.Get("lfgQuickExit", "positionInitialized") then
@@ -747,16 +731,11 @@ local function CreateQuickExitButton()
     local TIP_HOW = "Right-drag to move."
     button:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        local native = GameTooltip_SetTitle and GameTooltip_AddNormalLine and GameTooltip_AddInstructionLine
-        if native then GameTooltip_SetTitle(GameTooltip, TIP_TITLE) else GameTooltip:AddLine(TIP_TITLE, 1, 1, 1) end
+        GameTooltip_SetTitle(GameTooltip, TIP_TITLE)
         for _, line in ipairs(TIP_LINES) do
-            if native then GameTooltip_AddNormalLine(GameTooltip, line) else GameTooltip:AddLine(line, nil, nil, nil, true) end
+            GameTooltip_AddNormalLine(GameTooltip, line)
         end
-        if native then
-            GameTooltip_AddInstructionLine(GameTooltip, TIP_HOW)
-        else
-            GameTooltip:AddLine(TIP_HOW, 0.1, 1, 0.1, true)
-        end
+        GameTooltip_AddInstructionLine(GameTooltip, TIP_HOW)
         GameTooltip:Show()
     end)
 

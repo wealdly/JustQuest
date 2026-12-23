@@ -1,6 +1,6 @@
 """Flag file-level locals referenced above their declaration.
 
-    python tools/scope_check.py Engines/*.lua Services/*.lua Core/*.lua Interface/*.lua
+    python tools/scope_check.py [FILES]     (default: every shipped Lua file, from the addon root)
 
 Lua resolves such a reference to a nil global instead of the local, so it compiles
 cleanly and only fails at runtime, usually as "attempt to index a nil value" the first
@@ -11,9 +11,14 @@ event-dispatch table doesn't read as a reference.
 
 Exits non-zero on any finding, so it works as a pre-commit gate alongside syntax_check.py.
 """
-import re, sys, os
+import glob, re, sys, os
 
-files = sys.argv[1:]
+files = sys.argv[1:] or [
+    f for d in ("Core", "Services", "Database", "Engines", "Interface")
+    for f in sorted(glob.glob(os.path.join(d, "*.lua")))
+]
+if not files:
+    sys.exit("scope check: no files found (run from the addon root)")
 DECL = re.compile(r"^local\s+(?:function\s+)?([A-Za-z_]\w*)")
 STR = re.compile(r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'")
 bad = 0

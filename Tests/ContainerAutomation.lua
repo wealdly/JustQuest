@@ -79,6 +79,7 @@ local function Context()
     ns.Core.GetModule = function(name) return c.modules[name] end
     ns.Core.ModuleGetter = function(name) return function() return c.modules[name] end end
     ns.Core.SetupEvents = function() end
+    ns.Core.RegisterEvent = function(frame, event) frame:RegisterEvent(event) return true end
     local function Load(path)
         local chunk = assert(loadfile(root.."\\"..path))
         setfenv(chunk, e)
@@ -93,7 +94,6 @@ local function Context()
         ValidateAutomationPreconditions = function() return c.allowed end,
         ScheduleOnce = function(key, _, callback) c.timers[key] = callback end,
         ScheduleRepeating = function() end,
-        GetTiming = function(_, fallback) return fallback end,
         FreeBagSlots = function() return c.free end,
         NoteAutomation = function(kind)
             Equal(kind, "containers")
@@ -103,7 +103,6 @@ local function Context()
     c.modules.SafetyEngine = {
         IsState = function(state) return c.state == state end,
         IsBusy = function() return c.state ~= "IDLE" end,
-        GetStateTime = function() return 10 end,
     }
     c.modules.GameData = {
         BagTooltipLines = function(bag, slot)
@@ -181,7 +180,18 @@ do
     c.engine.OpenBagContainers()
     c.config.Set("containers", "openQuestLoot", true)
     c.engine.OpenBagContainers()
-    Equal(#c.attempts, 1, "category changes refresh the real configuration cache")
+    Equal(#c.attempts, 1, "a changed setting applies to the next scan")
+end
+
+do  -- a profile switch replaces the settings without a Config.Set
+    local c = Context()
+    c:BagItem(55, { classID = 15 })
+    c.profile.containers.enabled = false
+    c.engine.OpenBagContainers()
+    Equal(#c.attempts, 0, "containers off in the new profile")
+    c.profile.containers.enabled = true
+    c.engine.OpenBagContainers()
+    Equal(#c.attempts, 1, "and on again in the next one")
 end
 
 do
@@ -221,6 +231,69 @@ for _, condition in ipairs({ "notReady", "missingDB", "missingContractAPI", "inc
     Equal(#c.attempts, 0, condition.." must not admit quest containers")
 end
 
+-- Quest data read from another addon's internals can change shape. That turns quest-loot
+-- opening off with a reason, never the opening of ordinary containers.
+for _, change in ipairs({ "emptyModule", "missingModule", "failingRead", "failingContract" }) do
+    local c = Context()
+    if change == "emptyModule" then c.env.QuestieLoader.ImportModule = function() return {} end
+    elseif change == "missingModule" then c.env.QuestieLoader.ImportModule = nil
+    elseif change == "failingRead" then c.env.LibQuestieDB.Item.Get = function() error("changed") end
+    elseif change == "failingContract" then c.env.LibQuestieDB.RequireContract = function() error("changed") end
+    end
+    c:BagItem(8049)
+    c.engine.OnBagUpdateDelayed()
+    Equal(#c.attempts, 0, change .. ": the quest container stays shut")
+    assert(table.concat(c.logs, "\n"):find("opening unavailable", 1, true), change .. ": the reason is logged")
+    c:BagItem(55, { classID = 15 })
+    c.engine.OnBagUpdateDelayed()
+    Equal(c.attempts[1], 55, change .. ": an ordinary container still opens")
+end
+
+-- QuestieDB is reached through GetLibQuestieDB where it exists; its older global is going away.
+do
+    local c = Context()
+    local db = c.env.LibQuestieDB
+    c.env.LibQuestieDB = setmetatable({}, { __index = function() error("old global read") end })
+    c.env.GetLibQuestieDB = function(contract, addon)
+        Equal(contract, 4)
+        Equal(addon, "JustQuest")
+        if c.contract then return db end
+        return nil, "unsupported contract"
+    end
+    c:BagItem(8049)
+    c.contract = false
+    c.engine.OnBagUpdateDelayed()
+    Equal(#c.attempts, 0, "an unsupported contract keeps quest containers shut")
+    Equal(c.engine.QuestLootSource(), "unavailable")
+    c.contract = true
+    Equal(c.engine.QuestLootSource(), "ready")
+    c.engine.OnBagUpdateDelayed()
+    Equal(c.attempts[1], 8049, "the new entry point supplies the quest data")
+end
+
+-- The older entry point still works where the new one is missing.
+do
+    local c = Context()
+    Equal(c.engine.QuestLootSource(), "ready")
+    c.env.Questie.API.isReady = false
+    Equal(c.engine.QuestLootSource(), "loading")
+    c.env.Questie = nil
+    Equal(c.engine.QuestLootSource(), "unavailable")
+end
+
+-- An error in a scan is logged, and the next scan runs.
+do
+    local c = Context()
+    c:BagItem(55, { classID = 15 })
+    local valid = c.modules.Services.ValidateAutomationPreconditions
+    c.modules.Services.ValidateAutomationPreconditions = function() error("scan broke") end
+    c.engine.OnBagUpdateDelayed()
+    assert(table.concat(c.logs, "\n"):find("scan broke", 1, true), "the scan error is logged")
+    c.modules.Services.ValidateAutomationPreconditions = valid
+    c.engine.OnBagUpdateDelayed()
+    Equal(c.attempts[1], 55)
+end
+
 do
     local c = Context()
     local options
@@ -243,10 +316,12 @@ end
 do
     local c = Context()
     c:BagItem(8049)
-    c.engine.OnAutomationComplete()
-    assert(c.timers.container_scan_after_automation_container, "acceptance reschedules carried quest containers")
-    c.timers.container_scan_after_automation_container()
-    Equal(c.attempts[1], 8049)
+    c.quests[2459].logged = false
+    c.engine.OnBagUpdateDelayed()
+    Equal(#c.attempts, 0, "not needed before the quest is accepted")
+    c.quests[2459].logged = nil
+    c.engine.OnBagUpdateDelayed()
+    Equal(c.attempts[1], 8049, "the scan after an accept opens a carried quest container")
 end
 
 print("PASS: required quest-loot containers, source chains, safety gates, config, confirmation, baseline containers")

@@ -71,6 +71,7 @@ local function Context()
     }
     e.LibStub = function()
         return {
+            Embed = function(self, target) for name, fn in pairs(self) do target[name] = fn end end,
             ScheduleTimer = function(_, fn, delay)
                 local timer = { fn = fn, due = c.now + delay }
                 c.timers[#c.timers + 1] = timer
@@ -80,10 +81,11 @@ local function Context()
             ScheduleRepeatingTimer = function() return {} end,
         }
     end
-    local ns = { Core = {}, _stats = {} }
+    local ns = { Core = {} }
     ns.Core.GetModule = function(name) return c.modules[name] end
     ns.Core.ModuleGetter = function(name) return function() return c.modules[name] end end
     ns.Core.RegisterModule = function(name, mod) c.modules[name] = mod end
+    ns.Core.RegisterEvent = function(frame, event) frame:RegisterEvent(event) return true end
     local function Load(path)
         local chunk = assert(loadfile(root .. "\\" .. path))
         setfenv(chunk, e)
@@ -100,6 +102,7 @@ local function Context()
         GetCurrencyQuestWhitelist = function() return c.whitelist end,
         AddCurrencyQuestWhitelist = function(id) c.whitelist[id] = true end,
     }
+    c.Load = Load
     c.modules.GameData = { GetQuestType = function() return "normal" end }
     c.services = Load("Services\\Services.lua")
     c.services.Debug = function(_, text) table.insert(c.logs, text) end
@@ -188,7 +191,7 @@ end)
 Test("turn-in policy remains independent of accept-repeatable policy", function()
     local c = Context()
     c.config.quest.acceptRepeatable = false
-    c.modules.GameData.GetQuestType = function() return "daily" end
+    c.modules.GameData.GetQuestType = function() return "repeatable" end
     Equal(c.safety.ShouldAcceptQuest(c.id), false)
     c.quest.OnQuestProgress()
     Equal(c.calls.complete, 1)
@@ -1020,6 +1023,34 @@ Test("a quest the NPC offers but settings skip is named in the gossip footer", f
     assert(not (notes[#notes] or ""):find("Not Yet"), "an incomplete quest is not called out")
 end)
 
+-- The footer note is cosmetic: a frame or font it can't use must not cut the gossip pass short.
+Test("a footer note that cannot be drawn does not stop the gossip bookkeeping", function()
+    local c = Context()
+    local footer = c.Load("Interface\\GossipFooter.lua")
+    local built = 0
+    c.env.GossipFrame.GetFrameLevel = function() return 1 end
+    c.env.CreateFrame = function()
+        built = built + 1
+        local frame = setmetatable({}, { __index = function() return function() end end })
+        frame.CreateFontString = function() error("font not found") end
+        return frame
+    end
+    c.config.gossip.aggressive = true
+    c.force = true
+    c.options = {
+        { gossipOptionID = 10, name = "Read this", status = 0 },
+        { gossipOptionID = 11, name = "Or this", status = 0 },
+    }
+    Equal(c.gossip.OnGossipShow({ options = c.options, optionsFingerprint = "menu" }), false)
+    Equal(c.gossip.IsInFailedCooldown({ optionsFingerprint = "menu" }), true)
+    Equal(c.safety.IsBusy(), false)
+    c.safety.MarkSelection(10)
+    c.gossip.OnGossipClosed(false)
+    Equal(c.safety.WasSelected(10), false)
+    footer.SetNote("again")
+    Equal(built, 1)
+end)
+
 -- Porting out of a delve only works once it is complete (Blizzard's LFGUtil.lua), so in an
 -- unfinished one DelveTeleportOut did nothing and Quick Exit still reported success.
 local function InDelve(c, complete)
@@ -1101,7 +1132,6 @@ Test("no advanced setting is left: timing and chain depth are built in", functio
     Equal(c.ns.Constants.DEFAULTS.profile.fastMode, nil)
     c.config.advanced = { timingMultiplier = 2, chainDepth = 1, autoRecoveryTimeout = 99 }
     c.config.fastMode = true
-    Equal(c.services.GetTiming("SERVER_SYNC_DELAY"), c.ns.Constants.TIMING.SERVER_SYNC_DELAY)
     local limit = c.ns.Constants.LIMITS.CHAIN_DEPTH
     Equal(c.safety.ValidateChainDepth(limit), true)
     Equal(c.safety.ValidateChainDepth(limit + 1), false)
@@ -1126,6 +1156,77 @@ Test("gossip is conservative unless the player turns aggressive mode on", functi
     c.options = menu
     c.gossip.OnGossipShow()
     Equal(#c.calls.select, 1)
+end)
+
+-- Aggressive traverse: services first, then at most one conversation branch.
+local function Flavor(id) return { gossipOptionID = id, name = "Tell me of topic " .. id, status = 0 } end
+local function Vendor(id)
+    return { gossipOptionID = id, name = "Show me your goods", status = 0, selectOptionWhenOnlyOption = true }
+end
+local function Aggressive(...)
+    local c = Context()
+    c.config.gossip.aggressive = true
+    c.options = { ... }
+    return c
+end
+local function Picks(c, ...)
+    local want = { ... }
+    c.gossip.OnGossipShow()
+    Equal(table.concat(c.calls.select, ","), table.concat(want, ","))
+end
+Test("a talk that dead-ended still reaches the vendor, not the chatter", function()
+    local c = Aggressive(Flavor(70), Flavor(71), Vendor(72))
+    c.gossip.MarkConversationConcluded()
+    Picks(c, 72)
+    c = Aggressive(Flavor(70), Flavor(71))
+    c.gossip.MarkConversationConcluded()
+    Picks(c)
+end)
+Test("a hub shown again does not take the sibling chatter, but takes a service", function()
+    local c = Aggressive(Flavor(70), Flavor(71))
+    Picks(c, 70)
+    c.now = c.now + 0.2
+    Picks(c, 70)
+    c = Aggressive(Flavor(70), Flavor(71))
+    Picks(c, 70)
+    c.now = c.now + 0.2
+    c.options = { Flavor(70), Flavor(71), Vendor(72) }
+    Picks(c, 70, 72)
+end)
+Test("only a group inside an instance stops the chatter probe, never the service", function()
+    for _, case in ipairs({ { true, true, false }, { true, false, true }, { false, true, true } }) do
+        local function Place(c)
+            c.env.IsInInstance = function() return case[1] end
+            c.env.IsInGroup = function() return case[2] end
+            return c
+        end
+        Picks(Place(Aggressive(Flavor(70), Flavor(71), Vendor(72))), 72)
+        local chatter = Place(Aggressive(Flavor(70), Flavor(71)))
+        if case[3] then Picks(chatter, 70) else Picks(chatter) end
+    end
+end)
+Test("an unsafe or forced menu selects nothing, concluded or not", function()
+    for _, concluded in ipairs({ false, true }) do
+        local unsafe = Aggressive(Flavor(70), Vendor(72),
+            { gossipOptionID = 73, name = "teleport me", status = 0 })
+        local forced = Aggressive(Flavor(70), Vendor(72))
+        forced.force = true
+        for _, c in ipairs({ unsafe, forced }) do
+            if concluded then c.gossip.MarkConversationConcluded() end
+            Picks(c)
+        end
+    end
+end)
+Test("a lone service waits while the NPC has quest work", function()
+    local c = Context()
+    c.config.gossip.aggressive = false
+    c.options = { Vendor(72) }
+    c.services.HasActionableQuestContent = function() return true end
+    Picks(c)
+    c = Context()
+    c.config.gossip.aggressive = false
+    c.options = { Vendor(72) }
+    Picks(c, 72)
 end)
 
 print(string.format("%d quest/gossip regression tests passed", count))

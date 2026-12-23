@@ -1,7 +1,6 @@
-"""Run every JustQuest check: Tests/*.lua (Lua 5.1) plus tools/*_check.lua (Lua 5.4) and
-tools/*_check.py. Needs `pip install lupa`.
+"""Run every JustQuest check: Tests/*.lua (Lua 5.1) plus tools/*_check.py. Needs `pip install lupa`.
 
-Client coverage: the Tests and checks build their own WoW stubs and run each client-dependent
+Client coverage: the Tests build their own WoW stubs and run each client-dependent
 case as Retail and as WoW Forever themselves (WOW_PROJECT_ID / IS_FOREVER per case), so each
 file runs once here.
 
@@ -14,7 +13,6 @@ import sys
 
 try:
     import lupa.lua51 as lua51
-    import lupa.lua54 as lua54
 except ImportError:
     sys.exit("needs Lua bindings: pip install lupa")
 
@@ -36,14 +34,6 @@ def main():
         except Exception as err:  # noqa: BLE001 - report every Lua error
             failures += 1
             print(f"FAIL {test}: {first_line(err)}")
-    for check in sorted(glob.glob(os.path.join("tools", "*_check.lua"))):
-        try:
-            with open(check, encoding="utf-8") as f:
-                lua54.LuaRuntime().execute(f.read())
-            print(f"PASS {check}")
-        except Exception as err:  # noqa: BLE001
-            failures += 1
-            print(f"FAIL {check}: {first_line(err)}")
     for check in sorted(glob.glob(os.path.join("tools", "*_check.py"))):
         done = subprocess.run([sys.executable, check], capture_output=True, text=True)
         if done.returncode == 0:

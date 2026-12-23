@@ -4,10 +4,7 @@ local ADDON_NAME, JustQuest = ...
 
 local Services = {}
 
-local AceTimer = LibStub("AceTimer-3.0")
-for k, v in pairs(AceTimer) do
-    Services[k] = v
-end
+LibStub("AceTimer-3.0"):Embed(Services)
 
 -- ============================================================
 -- Timer System
@@ -15,30 +12,16 @@ end
 
 local activeTimers = {}
 
-local function SanitizeKey(key)
-    if type(key) ~= "string" then 
-        key = tostring(key or "") 
-    end
-    key = key:gsub("[^%w_]+","_")
-    if #key > 64 then 
-        key = key:sub(1,64) 
-    end
-    return key
-end
-
-function Services.ScheduleOnce(key, delay, fn, ...)
+function Services.ScheduleOnce(key, delay, fn)
     if not key or not fn then 
         return 
     end
-    
-    local args = { ... }
-    key = SanitizeKey(key)
     
     Services.CancelScheduled(key)
     
     local timer = Services:ScheduleTimer(function()
         activeTimers[key] = nil
-        local ok, err = pcall(fn, unpack(args))
+        local ok, err = pcall(fn)
         if not ok then
             Services.Debug("Timer", "ScheduleOnce error: " .. tostring(err))
         end
@@ -88,18 +71,15 @@ function Services.CancelAutomationTimers()
     JustQuest._legacyGreetingPolling = nil
 end
 
-function Services.ScheduleRepeating(key, interval, fn, ...)
+function Services.ScheduleRepeating(key, interval, fn)
     if not key or not fn then 
         return 
     end
     
-    local args = { ... }
-    key = SanitizeKey(key)
-    
     Services.CancelScheduled(key)
     
     local timer = Services:ScheduleRepeatingTimer(function()
-        local ok, err = pcall(fn, unpack(args))
+        local ok, err = pcall(fn)
         if not ok then
             Services.Debug("Timer", "ScheduleRepeating error: " .. tostring(err))
         end
@@ -123,21 +103,16 @@ function Services.SafeCall(func, ...)
     return result
 end
 
+-- Some values are secret while an addon is involved: they can't be compared, joined or saved.
+function Services.IsSecret(value)
+    return issecretvalue and issecretvalue(value) or false
+end
+
 function Services.GetEnumValue(enumName, key)
     if type(enumName) ~= "string" or not Enum then return nil end
     local e = Enum[enumName]
     if not e then return nil end
     return e[key]
-end
-
--- ============================================================
--- Timing Utilities
--- ============================================================
-
-function Services.GetTiming(timingKey, fallback)
-    local baseValue = JustQuest.Constants.TIMING[timingKey]
-    if not baseValue then return fallback or 0 end
-    return baseValue
 end
 
 -- ============================================================
@@ -187,19 +162,14 @@ function Services.ProfileEnd(phase, started)
     end
 end
 
--- Direct answers to something the player did - a slash command, a button. Automation itself
--- says nothing in chat any more; it uses Debug above, so a quiet game stays quiet and the
--- detail is one /jq debug away.
+-- Direct answers to something the player did, and the opt-in chain summary. Everything else
+-- automation has to say goes to Debug.
 function Services.Info(msg)
     print("|cff00ccffJustQuest:|r " .. tostring(msg))
 end
 
 function Services.Warn(msg)
     print("|cffffaa00JustQuest:|r " .. tostring(msg))
-end
-
-function Services.Error(msg)
-    print("|cffff0000JustQuest:|r " .. tostring(msg))
 end
 
 -- Throttled per reason to avoid spam
@@ -235,22 +205,19 @@ function Services.OutputHalt(reason, extraInfo)
     
     -- Throttle per reason
     if haltThrottles[reason] and (now - haltThrottles[reason]) < HALT_THROTTLE_SECONDS then
-        return false  -- Throttled
+        return
     end
     haltThrottles[reason] = now
     
-    local msg = HALT_REASONS[reason] or reason or "Automation paused"
+    local msg = HALT_REASONS[reason] or reason
     if extraInfo then
         msg = msg .. " (" .. tostring(extraInfo) .. ")"
     end
     
-    -- Restore frame visibility so player can interact manually. This is the part
-    -- that actually matters - the panel comes back and you deal with it. The announcement was
-    -- only ever narration on top of a frame you can already see.
+    -- Hand the window back so the player can deal with it.
     Services.RestoreAutomationFrames()
 
     Services.Debug("Halt", msg)
-    return true  -- handled (the throttle consumed this reason)
 end
 
 -- ============================================================
@@ -451,7 +418,7 @@ end
 -- starts only when they reopen after a longer gap than that. The gossip -> quest hop doesn't
 -- need the guess: the server flags it (GOSSIP_CLOSED interactionIsContinuing, the same signal
 -- GossipFrame keys its own teardown on), and a flagged close bridges any gap.
--- ponytail: the quest -> gossip hop (after a turn-in) still rides the time gap; a >1s lag
+-- Known limit: the quest -> gossip hop (after a turn-in) still rides the time gap; a >1s lag
 -- spike there reads as a new conversation. The interaction-event log below exists to find a
 -- server signal for that leg too.
 local REINTERACT_GAP = 1.0
@@ -461,7 +428,7 @@ local CONTINUING_BRIDGE = 5.0
 local dialogContinuingUntil = 0
 -- The click lands a server round-trip before the frame shows, so a modifier released inside
 -- that window was still held at the click.
--- ponytail: fixed window; a modifier tapped for something else just before a plain click
+-- Known limit: fixed window; a modifier tapped for something else just before a plain click
 -- also reads as manual. Ceiling accepted - the cost is one conversation done by hand.
 local MODIFIER_GRACE = 0.5
 local manualConversation = false
@@ -486,8 +453,14 @@ function Services.IsDialogContinuing()
     return GetTime() < dialogContinuingUntil
 end
 
+local function GossipShown() return GossipFrame and GossipFrame:IsShown() or false end
+
+local function GreetingShown()
+    return QuestFrameGreetingPanel and QuestFrameGreetingPanel:IsVisible() or false
+end
+
 local function DialogFrameShown()
-    return (QuestFrame and QuestFrame:IsShown()) or (GossipFrame and GossipFrame:IsShown()) or false
+    return (QuestFrame and QuestFrame:IsShown()) or GossipShown()
 end
 
 -- The game's own question about a gossip option (its cost, a code) was put to the player. Until
@@ -504,7 +477,7 @@ local function ClearGossipPrompt()
 end
 
 local function IsPromptMenuOpen()
-    if not (gossipPromptUnanswered and GossipFrame and GossipFrame:IsShown()) then return false end
+    if not (gossipPromptUnanswered and GossipShown()) then return false end
     if not promptMenuClicked or promptedOptions[UNKNOWN] then return true end
     for _, option in ipairs(Services.SafeCall(C_GossipInfo.GetOptions) or {}) do
         -- One listed without an ID can't be told apart from the one they declined.
@@ -582,7 +555,7 @@ function Services.SetupDialogHooks()
                 ClearGossipPrompt()
                 -- Seeded with the menu just answered: until the server replies there is
                 -- nothing new in it, and its other options are not the next step.
-                Services.ScheduleContentCheck(Services.GetTiming("REINTERACT_CHECK_DELAY", 0.15),
+                Services.ScheduleContentCheck(JustQuest.Constants.TIMING.REINTERACT_CHECK_DELAY,
                     "gossip_prompt_accepted", (Services.ContentFingerprint()))
             end
         end)
@@ -609,7 +582,7 @@ end
 local activeInteractions = {}  -- [Enum.PlayerInteractionType] = true while shown
 local interactionNames = nil   -- value -> name, built lazily for messages
 
-local function InteractionName(t)
+function Services.InteractionName(t)
     if not interactionNames then
         interactionNames = {}
         for name, value in pairs(Enum and Enum.PlayerInteractionType or {}) do
@@ -629,14 +602,14 @@ end
 -- Name of an open service interaction that should stand automation down, or nil.
 function Services.ActiveServiceInteraction()
     for t in pairs(activeInteractions) do
-        if not IsDrivenInteraction(t) then return "interaction:" .. InteractionName(t) end
+        if not IsDrivenInteraction(t) then return "interaction:" .. Services.InteractionName(t) end
     end
     return nil
 end
 
 function Services.GetActiveInteractions()
     local names = {}
-    for t in pairs(activeInteractions) do names[#names + 1] = InteractionName(t) end
+    for t in pairs(activeInteractions) do names[#names + 1] = Services.InteractionName(t) end
     table.sort(names)
     return names
 end
@@ -665,14 +638,14 @@ local function OnInteractionEvent(_, event, arg1)
     if JustQuest._debugMode then
         local detail = ""
         if event:find("^PLAYER_INTERACTION") then
-            detail = " " .. InteractionName(arg1)
+            detail = " " .. Services.InteractionName(arg1)
         elseif event == "GOSSIP_CLOSED" then
             detail = " continuing=" .. tostring(arg1)
         end
         Services.Debug("Interact", (event:gsub("PLAYER_INTERACTION_MANAGER_", "")) .. detail)
     end
 end
-Services._OnInteractionEvent = OnInteractionEvent  -- for tools/dialog_gate_check.lua
+Services._OnInteractionEvent = OnInteractionEvent  -- for Tests/DialogGate.lua
 
 local INTERACTION_EVENTS = {
     "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE",
@@ -686,36 +659,19 @@ local interactionFrame
 function Services.SetupInteractionListener()
     interactionFrame = interactionFrame or CreateFrame("Frame")
     for _, event in ipairs(INTERACTION_EVENTS) do
-        pcall(interactionFrame.RegisterEvent, interactionFrame, event)
+        JustQuest.Core.RegisterEvent(interactionFrame, event)
     end
     interactionFrame:SetScript("OnEvent", OnInteractionEvent)
 end
 
--- Check for non-quest/gossip NPC frames (vendor, trainer, flight map, etc.)
--- Caches _G frame references to avoid repeated string→table lookups
-local interferingFrameRefs = nil
-
+-- Name of an open non-quest/gossip NPC window (vendor, trainer, flight map, etc.), or nil.
 function Services.HasInterferingFrame()
-    if not interferingFrameRefs then
-        interferingFrameRefs = {}
-        for _, name in ipairs(JustQuest.Constants.INTERFERING_FRAMES or {}) do
-            interferingFrameRefs[#interferingFrameRefs + 1] = { name = name, ref = _G[name] or false }
-        end
-    end
-
     local service = Services.ActiveServiceInteraction()
     if service then return service end
 
-    for _, entry in ipairs(interferingFrameRefs) do
-        local frame = entry.ref
-        if frame == false then
-            -- Lazy resolve: frame may have been created after cache build
-            frame = _G[entry.name]
-            if frame then entry.ref = frame end
-        end
-        if frame and frame:IsShown() then
-            return entry.name
-        end
+    for _, name in ipairs(JustQuest.Constants.INTERFERING_FRAMES) do
+        local frame = _G[name]
+        if frame and frame:IsShown() then return name end
     end
     return nil
 end
@@ -747,6 +703,12 @@ function Services.IsBlockedForNow()
         and Services.ShouldAutomate() and Services.IsAutomationEnabled() and true or false
 end
 
+-- The player clicked a reward on the open page: the hand-in is theirs.
+function Services.RewardPickedByHand()
+    local info = _G.QuestInfoFrame
+    return info ~= nil and (info.itemChoice or 0) > 0
+end
+
 -- ============================================================
 -- Follow-up window
 -- ============================================================
@@ -762,7 +724,7 @@ end
 -- since the progress. An NPC that can't be told apart counts as the same one.
 function Services.IsFollowUpExpected()
     local since = GetTime() - (JustQuest._lastProgressTime or 0)
-    if since >= (JustQuest.Constants.TIMING.RE_PUMP_TOTAL_TIME or 3.5) then return false, since end
+    if since >= JustQuest.Constants.TIMING.RE_PUMP_TOTAL_TIME then return false, since end
     local gossipEngine = JustQuest.Core.GetModule("GossipEngine")
     local current = Services.SafeCall(UnitGUID, "npc")
     if JustQuest._lastProgressNPC and current and gossipEngine and gossipEngine.SameNPC
@@ -780,7 +742,12 @@ function Services.GetItemIDFromLink(itemLink)
     return itemLink and tonumber(itemLink:match("item:(%d+)"))
 end
 
-
+-- Frequency is set on EVERY quest (Default = 0, which Lua treats as true), so it has to be
+-- compared, not truth-tested.
+function Services.IsRepeatableFrequency(frequency)
+    return frequency ~= nil
+        and frequency ~= (Enum and Enum.QuestFrequency and Enum.QuestFrequency.Default or 0)
+end
 
 function Services.IsQuestRelatedGossip(option)
     if not option then return false end
@@ -895,12 +862,10 @@ end
 -- Deliberately the SAME list the rest of automation uses rather than a hand-kept subset:
 -- with two lists, adding a frame to INTERFERING_FRAMES (the obvious place, and where the
 -- gossip path points readers) would silently do nothing here.
-function Services.CanAutomateContainers()
+function Services.ValidateAutomationPreconditions()
     if not Services.CanAutomateBase() then return false end
     return not Services.HasInterferingFrame()
 end
-
-Services.ValidateAutomationPreconditions = Services.CanAutomateContainers
 
 -- ============================================================
 -- Quest Processing Support
@@ -909,10 +874,10 @@ Services.ValidateAutomationPreconditions = Services.CanAutomateContainers
 function Services.PollForLegacyQuestData(maxAttempts, onSuccess, onTimeout)
     maxAttempts = maxAttempts or 10  -- guard the pollAttempts >= maxAttempts compare below
     local pollAttempts = 0
-    local pollInterval = Services.GetTiming("QUEST_ACCEPT_POLL_INTERVAL", 0.05)
+    local pollInterval = JustQuest.Constants.TIMING.QUEST_ACCEPT_POLL_INTERVAL
     
     local startTime = GetTime()
-    local maxTotal = JustQuest.Constants.TIMING.RE_PUMP_TOTAL_TIME or 2.0
+    local maxTotal = JustQuest.Constants.TIMING.RE_PUMP_TOTAL_TIME
     local function poll()
         pollAttempts = pollAttempts + 1
         
@@ -932,8 +897,8 @@ function Services.PollForLegacyQuestData(maxAttempts, onSuccess, onTimeout)
             end
             if onTimeout then onTimeout() end
         else
-            local maxDelay = JustQuest.Constants.TIMING.RE_PUMP_MAX_DELAY or 2.0
-            local growth = JustQuest.Constants.TIMING.RE_PUMP_GROWTH_FACTOR or 1.5
+            local maxDelay = JustQuest.Constants.TIMING.RE_PUMP_MAX_DELAY
+            local growth = JustQuest.Constants.TIMING.RE_PUMP_GROWTH_FACTOR
             local backoff = math.min(pollInterval * (growth ^ (pollAttempts - 1)), maxDelay)
             local jitter = (math.random() * 0.2 - 0.1) * backoff
             -- Stable key (not per-attempt) so CancelAutomationTimers() can stop a pending
@@ -950,46 +915,30 @@ end
 -- Unified Quest/Gossip Processing
 -- ============================================================
 
--- Check for actionable content via ANY API (modern or legacy). The quest lists may be passed
--- in by a caller that already fetched them this tick.
+-- What there is to look at: "quests" or "options" in a gossip window, "greeting" for the quest
+-- greeting panel (also while its list is still on its way), nil for nothing.
 -- Routed by the window that is ACTUALLY open. Both data sources can be stale: the gossip lists
 -- after the gossip window has given way to a quest greeting, the greeting counts after a gossip
--- NPC. Routing on stale data sent a pass down the wrong path, where it "succeeded" at nothing
--- and ended the poll - and the real next quest was never looked at.
-function Services.HasAnyActionableContent(rawActive, rawAvailable, snapshot)
-    if GossipFrame and GossipFrame:IsShown() then
-        rawActive = rawActive or Services.SafeCall(C_GossipInfo and C_GossipInfo.GetActiveQuests)
-        rawAvailable = rawAvailable or Services.SafeCall(C_GossipInfo and C_GossipInfo.GetAvailableQuests)
-
+-- NPC.
+local function ContentType(rawActive, rawAvailable, snapshot)
+    if GossipShown() then
         -- Routing only needs to know whether quests exist. QuestEngine filters them once
         -- before acting, including pending attempts and quests left for the player.
         if (type(rawActive) == "table" and #rawActive > 0) or
            (type(rawAvailable) == "table" and #rawAvailable > 0) then
-            return true, "modern"
+            return "quests"
         end
-
-        local opts = snapshot and snapshot.options
-            or Services.SafeCall(C_GossipInfo and C_GossipInfo.GetOptions)
-        if type(opts) == "table" and #opts > 0 then return true, "gossip" end
-        return false, "none"
+        return #snapshot.options > 0 and "options" or nil
     end
-
-    -- Legacy quest greeting (QuestFrame greeting panel, no gossip window).
-    if QuestFrameGreetingPanel and QuestFrameGreetingPanel:IsVisible() then
-        local numActive = GetNumActiveQuests and GetNumActiveQuests() or 0
-        local numAvailable = GetNumAvailableQuests and GetNumAvailableQuests() or 0
-        if numActive > 0 or numAvailable > 0 then return true, "legacy" end
-        return true, "greeting_visible"  -- data may still be on its way
-    end
-
-    return false, "none"
+    return GreetingShown() and "greeting" or nil
 end
 
 -- Shared routing callback - routes to correct engine based on content type
 -- Returns handled, examined. "examined" is false when we bailed before looking at the
 -- content at all (busy mid-step, interfering frame, automation gated off) - the poll
 -- below uses it to know its content fingerprint is not a verdict on that content.
--- rawActive / rawAvailable: this tick's lists, fetched once by the poll and passed down.
+-- rawActive / rawAvailable / snapshot: this tick's content, fetched once by the poll and
+-- passed down. A list is nil when its game call failed.
 local function DispatchContent(reason, rawActive, rawAvailable, snapshot)
     -- Use CanAutomateBase (not CanAutomate) to avoid noisy "interfering frame" messages
     -- during background repumps (e.g. MerchantFrame opening after quest turn-in)
@@ -1010,22 +959,20 @@ local function DispatchContent(reason, rawActive, rawAvailable, snapshot)
         return false, false
     end
 
-    local hasContent, contentType = Services.HasAnyActionableContent(rawActive, rawAvailable, snapshot)
-    if not hasContent then
-        -- Right after a turn-in / accept, an empty page is the NPC's next dialog arriving
-        -- before its next quest does - the follow-up typically lands within a few seconds.
-        -- Concluding the NPC here threw away the very
-        -- window that quest was about to appear in. Hold: report "not examined" so the poll
-        -- keeps looking every tick.
-        local followUpExpected, sinceProgress = Services.IsFollowUpExpected()
-        if GossipFrame and GossipFrame:IsShown() and followUpExpected then
-            Services.Debug("Services", string.format("Empty dialog %.1fs after a turn-in/accept - waiting for the next quest", sinceProgress))
-            JustQuest._lastProcessingTime = GetTime()
-            return false, false
-        end
+    local contentType = ContentType(rawActive, rawAvailable, snapshot)
+    if not contentType then
+        if GossipShown() then
+            -- Right after a turn-in / accept, an empty page is the NPC's next dialog arriving
+            -- before its next quest does - the follow-up typically lands within a few seconds.
+            -- Hold: report "not examined" so the poll keeps looking every tick.
+            local followUpExpected, sinceProgress = Services.IsFollowUpExpected()
+            if followUpExpected then
+                Services.Debug("Services", string.format("Empty dialog %.1fs after a turn-in/accept - waiting for the next quest", sinceProgress))
+                JustQuest._lastProcessingTime = GetTime()
+                return false, false
+            end
 
-        if GossipFrame and GossipFrame:IsShown() then
-            -- Either way this page is a dead end - tell GossipEngine so a re-click at
+            -- This page is a dead end - tell GossipEngine so a re-click at
             -- this NPC shows the menu immediately instead of re-running the walk.
             local gossipEngine = JustQuest.Core.GetModule("GossipEngine")
             if gossipEngine and gossipEngine.MarkConversationConcluded then
@@ -1044,46 +991,23 @@ local function DispatchContent(reason, rawActive, rawAvailable, snapshot)
     local gossipEngine = JustQuest.Core.GetModule("GossipEngine")
 
     -- Check gossip failed cooldown for pure gossip content (anti-loop)
-    if contentType == "gossip" and gossipEngine and gossipEngine.IsInFailedCooldown then
-        if gossipEngine.IsInFailedCooldown(snapshot) then
-            Services.Debug("Services", "Skipping gossip - in failed cooldown")
-            return false, false
-        end
+    if contentType == "options" and gossipEngine and gossipEngine.IsInFailedCooldown(snapshot) then
+        Services.Debug("Services", "Skipping gossip - in failed cooldown")
+        return false, false
     end
+    if not questEngine then return false, true end
 
-    if contentType == "legacy" or contentType == "greeting_visible" then
-        if questEngine and questEngine.ProcessLegacyQuestGreeting then
-            -- Same answer as OnGossipShow below. Reporting "handled" whatever happened ended
-            -- the poll on the first look, so a quest that joined the open list, or turned
-            -- complete in it, was never taken.
-            local handled, waiting = questEngine.ProcessLegacyQuestGreeting()
-            return handled and true or false, not waiting
-        end
-        return true, true
+    -- Report what the handler did: true ends the poll, so claiming it with nothing done would
+    -- miss a quest still on its way. QuestEngine first: turn-ins, then accepts, then gossip.
+    -- waiting: QuestEngine is holding for a quest still on its way; don't file this content as
+    -- judged, or the poll would never look at it again.
+    local handled, waiting
+    if contentType == "greeting" then
+        handled, waiting = questEngine.ProcessLegacyQuestGreeting()
+    else
+        handled, waiting = questEngine.OnGossipShow(rawActive, rawAvailable, snapshot)
     end
-
-    if contentType == "modern" or contentType == "gossip" then
-        -- Report what the handler ACTUALLY did, not merely that we routed to it.
-        -- Returning true unconditionally here was the reason a follow-up quest often
-        -- needed a second click: the caller treats true as "handled, stop polling", so
-        -- the first re-check after a turn-in ended the poll even when it found nothing
-        -- to do - and the quest the server was still about to deliver arrived with
-        -- nobody listening. Every false below is a genuine "nothing done yet, look
-        -- again": still BUSY, quests filtered, or the list not yet updated.
-        --
-        -- Always route through QuestEngine - correct priority: complete quests >
-        -- available quests > gossip delegation.
-        if questEngine and questEngine.OnGossipShow then
-            -- waiting: QuestEngine is holding for a quest still on its way; don't file this
-            -- content as judged, or the poll would never look at it again.
-            local handled, waiting = questEngine.OnGossipShow(rawActive, rawAvailable, snapshot)
-            return handled and true or false, not waiting
-        elseif gossipEngine and gossipEngine.OnGossipShow then
-            return gossipEngine.OnGossipShow(snapshot) and true or false, true
-        end
-    end
-
-    return true, true
+    return handled and true or false, not waiting
 end
 
 -- Post-action re-checks fire on a fixed short delay, but the follow-up quest/gossip
@@ -1097,13 +1021,10 @@ end
 -- because that is exactly the case where the server is still on its way.
 --
 -- A menu left for the player is re-checked too, and that is the case that actually runs
--- to the deadline - so it early-outs on quest and option fingerprints. Without it
--- every pass re-ran the full quest-list walk and cycled BUSY->IDLE, which is both wasted
--- allocation and enough state churn to keep re-arming the automation indicator so it
--- never survived long enough to appear.
+-- to the deadline - so it early-outs on quest and option fingerprints. Every full pass
+-- cycles BUSY->IDLE, which would keep re-arming the automation indicator so it never appears.
 -- Quest IDENTITY and completion, not just counts: a quest whose data fills in after the menu
--- opened, or one that turns complete while it's open, keeps the count the same - and a
--- count-only print read that as "nothing new" and never looked again.
+-- opened, or one that turns complete while it's open, keeps the count the same.
 local function QuestListPrint(list)
     if type(list) ~= "table" then return "-" end
     local parts = {}
@@ -1130,7 +1051,7 @@ end
 
 -- The quest greeting window's list. Read only while that window is open: its data outlives it.
 local function GreetingPrint()
-    if not (QuestFrameGreetingPanel and QuestFrameGreetingPanel:IsVisible()) then return "" end
+    if not GreetingShown() then return "" end
     local parts = {}
     for i = 1, GetNumActiveQuests and GetNumActiveQuests() or 0 do
         local _, isComplete = GetActiveTitle(i)
@@ -1156,7 +1077,7 @@ local function ContentFingerprint()
         GetNumActiveQuests and GetNumActiveQuests() or -1,
         GetNumAvailableQuests and GetNumAvailableQuests() or -1,
         Services.SafeCall(GreetingPrint) or "",
-        (GossipFrame and GossipFrame:IsShown()) and "G" or "",
+        GossipShown() and "G" or "",
         (QuestFrame and QuestFrame:IsShown()) and "Q" or ""), active, available, {
             options = options or {}, optionsFingerprint = optionsPrint,
         }
@@ -1164,9 +1085,7 @@ end
 Services.ContentFingerprint = ContentFingerprint
 
 -- ONE pending content pass, shared by every request (events, post-action re-checks, data
--- loads). Requests merge: the EARLIEST due time wins and the latest deadline wins. Before,
--- the last request replaced the pending one, so a lifecycle event landing just after the
--- server's GOSSIP_SHOW pushed that ready-now pass out to its own longer delay.
+-- loads). Requests merge: the earliest due time and the latest deadline win.
 local DISPATCH_KEY = "content_repump"
 -- A conversation hops between frames with up to a server round-trip where none is open
 -- (quest frame closes, the NPC's next menu is still on its way). A poll that quits the
@@ -1174,9 +1093,8 @@ local DISPATCH_KEY = "content_repump"
 local FRAME_GAP = 0.5
 -- After REAL progress (a turn-in or accept) the next quest is the whole point, and it can be
 -- slow: an NPC that speaks before offering the follow-up, a laggy re-show. So those checks
--- watch for as long as the dialog stays open (capped), and ride out a longer frame gap. The
--- cost is one fingerprint per tick (three list reads), and an unchanged print skips the
--- dispatch, so a long watch over an idle menu does no real work.
+-- watch for as long as the dialog stays open (capped), and ride out a longer frame gap. An
+-- unchanged print skips the dispatch, so a long watch over an idle menu does no real work.
 local WATCH_REASONS = {
     safety_end_processing = true,  -- QUEST_TURNED_IN (and stall recovery)
     post_quest_accept     = true,  -- QUEST_ACCEPTED
@@ -1222,8 +1140,7 @@ local function RunDispatchTick()
         if handled then pass = nil return end
         -- Nothing for us in this menu: it is the player's. Only a menu was judged here; with none
         -- open, a quest page that is up has been answered already and waits for the server.
-        if examined and ((GossipFrame and GossipFrame:IsShown())
-                or (QuestFrameGreetingPanel and QuestFrameGreetingPanel:IsVisible())) then
+        if examined and (GossipShown() or GreetingShown()) then
             RevealDialogs()
         end
         -- Only an unrelated popup or a service window is in the way: keep the look alive until
@@ -1251,9 +1168,8 @@ local function RunDispatchTick()
 
     local TIMING = JustQuest.Constants.TIMING
     local maxDelay = Services.IsInteractionFrameOpen()
-        and (TIMING.RE_PUMP_OPEN_MAX_DELAY or 0.15) or (TIMING.RE_PUMP_MAX_DELAY or 0.3)
-    local growth   = JustQuest.Constants.TIMING.RE_PUMP_GROWTH_FACTOR or 1.4
-    st.delay = math.min(st.delay * growth, maxDelay)
+        and TIMING.RE_PUMP_OPEN_MAX_DELAY or TIMING.RE_PUMP_MAX_DELAY
+    st.delay = math.min(st.delay * TIMING.RE_PUMP_GROWTH_FACTOR, maxDelay)
     st.due = now + st.delay
     Services.ScheduleOnce(DISPATCH_KEY, st.delay, DispatchTick)
 end
@@ -1272,7 +1188,8 @@ end
 -- accept) asked for an unseeded look, which took a second option from the menu just answered.
 local answeredMenu = nil  -- { print, at }
 
-local function RequestDispatch(delay, reason, seedPrint)
+-- Asks for a look at the open dialog's content: every event and re-check goes through here.
+function Services.ScheduleContentCheck(delay, reason, seedPrint)
     local now = GetTime()
     if seedPrint then
         answeredMenu = { print = seedPrint, at = now }
@@ -1287,9 +1204,9 @@ local function RequestDispatch(delay, reason, seedPrint)
     -- quest, whichever event asked for this look.
     local progressAt = JustQuest._lastProgressTime
     local watch = WATCH_REASONS[reason]
-        or (progressAt and now - progressAt < (TIMING.RE_PUMP_WATCH_GAP or 2.0))
-    local deadline = now + (watch and (TIMING.RE_PUMP_WATCH_TIME or 15) or (TIMING.RE_PUMP_TOTAL_TIME or 1.0))
-    local gap = watch and (TIMING.RE_PUMP_WATCH_GAP or 2.0) or FRAME_GAP
+        or (progressAt and now - progressAt < TIMING.RE_PUMP_WATCH_GAP)
+    local deadline = now + (watch and TIMING.RE_PUMP_WATCH_TIME or TIMING.RE_PUMP_TOTAL_TIME)
+    local gap = watch and TIMING.RE_PUMP_WATCH_GAP or FRAME_GAP
     local st = pass
 
     if st and activeTimers[DISPATCH_KEY] and st.due <= due then
@@ -1312,11 +1229,6 @@ local function RequestDispatch(delay, reason, seedPrint)
     Services.ScheduleOnce(DISPATCH_KEY, delay or 0.1, DispatchTick)
 end
 
--- Unified content check scheduler - every repump / trigger goes through RequestDispatch.
-function Services.ScheduleContentCheck(delay, reason, seedPrint)
-    RequestDispatch(delay, reason or "unspecified", seedPrint)
-end
-
 -- An open quest list can change long after its poll ended: a party member's kill completes a
 -- quest, an event ends. The game redraws the menu without an event of its own beyond
 -- QUEST_LOG_UPDATE, so look again then - but only at a menu a pass already found nothing in.
@@ -1329,24 +1241,14 @@ function Services.RecheckOpenDialog(rulesChanged)
         if rulesChanged and pass then pass.lastPrint = nil end
         return
     end
-    if not ((GossipFrame and GossipFrame:IsShown())
-            or (QuestFrameGreetingPanel and QuestFrameGreetingPanel:IsVisible())) then return end
+    if not (GossipShown() or GreetingShown()) then return end
     if not (Services.ShouldAutomate() and Services.IsAutomationEnabled()) then return end
     if not rulesChanged and (ContentFingerprint()) == lastJudged then return end
-    RequestDispatch(Services.GetTiming("GOSSIP_EVENT_DISPATCH", 0.05), "open_dialog_changed")
-end
-
--- Legacy compatibility wrapper
-function Services.PumpQuestCheck(reason, delay)
-    Services.ScheduleContentCheck(delay or 0.1, reason or "pump_quest_check")
-end
-
-function Services.CoalescedGossipPass(tag, delay)
-    RequestDispatch(delay or 0.1, "coalesced_" .. tostring(tag))
+    Services.ScheduleContentCheck(JustQuest.Constants.TIMING.GOSSIP_EVENT_DISPATCH, "open_dialog_changed")
 end
 
 function Services.IsScheduled(key)
-    return activeTimers[SanitizeKey(key)] ~= nil
+    return activeTimers[key] ~= nil
 end
 
 -- ============================================================
@@ -1379,15 +1281,19 @@ end
 -- Instance Management
 -- ============================================================
 
+local function InWalkInParty()
+    if not (C_PartyInfo and C_PartyInfo.IsPartyWalkIn) then return false end
+    local ok, walkIn = pcall(C_PartyInfo.IsPartyWalkIn)
+    return ok and walkIn and true or false
+end
+
 -- A delve you are still in the middle of: walk-in party content that the server says is not
 -- complete. Porting out of a delve only works once it is complete (Blizzard's LFGUtil.lua),
 -- so DelveTeleportOut there does nothing. Retail only; any doubt (no API, an error) answers
 -- false and leaves today's leave path in place.
 function Services.IsUnfinishedDelve()
-    if JustQuest.Constants and JustQuest.Constants.IS_FOREVER then return false end
-    if not (C_PartyInfo and C_PartyInfo.IsPartyWalkIn and C_PartyInfo.IsDelveComplete) then return false end
-    local okWalkIn, walkIn = pcall(C_PartyInfo.IsPartyWalkIn)
-    if not (okWalkIn and walkIn) then return false end
+    if JustQuest.Constants.IS_FOREVER then return false end
+    if not (InWalkInParty() and C_PartyInfo.IsDelveComplete) then return false end
     local okComplete, complete = pcall(C_PartyInfo.IsDelveComplete)
     return okComplete and complete == false
 end
@@ -1405,7 +1311,7 @@ function Services.LeaveInstance()
     -- You are in a raid group in a battleground, so the grouped path below would fire
     -- LeaveParty and hand you a deserter debuff; in an arena it forfeits the match for your
     -- team. Refused here rather than at the button, because every caller - the Exit button,
-    -- /jq, anything later - routes through this one function.
+    -- /jql, anything later - routes through this one function.
     if instanceType == "pvp" or instanceType == "arena" then
         Services.Debug("Instance", "Refusing to leave " .. tostring(instanceType) .. " content")
         return false, "Leaving a battleground or arena is yours to do (deserter / forfeit)"
@@ -1421,17 +1327,7 @@ function Services.LeaveInstance()
         tostring(instanceName), tostring(instanceType), tostring(difficultyName), tostring(difficultyID), tostring(inGroup)))
 
     -- Method 1: Walk-in party content (Delves) - use dedicated teleport out
-    local isWalkInParty = false
-    if C_PartyInfo and C_PartyInfo.IsPartyWalkIn then
-        local walkInSuccess, walkInResult = pcall(C_PartyInfo.IsPartyWalkIn)
-        if walkInSuccess then
-            isWalkInParty = walkInResult and true or false
-        else
-            Services.Debug("Instance", "IsPartyWalkIn check failed: " .. tostring(walkInResult))
-        end
-    end
-
-    if isWalkInParty and C_PartyInfo and C_PartyInfo.DelveTeleportOut then
+    if InWalkInParty() and C_PartyInfo.DelveTeleportOut then
         local delveSuccess, delveErr = pcall(C_PartyInfo.DelveTeleportOut)
         if delveSuccess then
             Services.Debug("Instance", "Left via DelveTeleportOut (walk-in party)")
@@ -1449,8 +1345,8 @@ function Services.LeaveInstance()
             return true, "Leaving instance..."
         end
         Services.Debug("Instance", "LeaveParty(INSTANCE) failed: " .. tostring(err))
-        
-    -- Solo: fallback for grouped: Try without category
+
+        -- Refused: try without a category
         local fallbackSuccess = pcall(C_PartyInfo.LeaveParty)
         if fallbackSuccess then
             Services.Debug("Instance", "Left via LeaveParty (no category)")
@@ -1498,8 +1394,7 @@ end
 function Services.Initialize()
     -- Sync debug flag from Config so Debug() never needs to call GetModule
     local config = JustQuest.Core.GetModule("Config")
-    local enabled = config and (config.IsDebugMode and config.IsDebugMode() or config.Get(nil, "debugMode")) or false
-    Services.SetDebugMode(enabled)
+    Services.SetDebugMode(config and config.Get(nil, "debugMode"))
     Services.SetupDialogHooks()
     Services.SetupInteractionListener()
 end
@@ -1508,7 +1403,6 @@ function Services.OnDisable()
     Services.RestoreAutomationFrames()  -- the timer that would have done it goes next
     Services:CancelAllTimers()
     activeTimers = {}
-    Services._coalescingActive = false
 end
 
 -- ============================================================

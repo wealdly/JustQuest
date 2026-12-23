@@ -6,7 +6,8 @@
 # before committing a non-trivial Lua change or before a /reload.
 #
 # The checker binaries are not committed. luacheck.exe and luasyntax.py are taken from
-# this folder when present, otherwise from the sibling ..\JustAC\tools checkout.
+# this folder when present, otherwise from the JustAC\tools checkout next to the main one
+# (a git worktree sits deeper, so its own parent folder is not the place to look).
 #
 # Usage:
 #   tools/check.ps1                  # whole addon (per .luacheckrc)
@@ -18,7 +19,9 @@ param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Files)
 $ErrorActionPreference = 'Stop'
 $tools = $PSScriptRoot
 $root  = Split-Path -Parent $tools
-$shared = Join-Path (Split-Path -Parent $root) 'JustAC\tools'
+$gitDir = try { git -C $root rev-parse --path-format=absolute --git-common-dir 2>$null } catch { $null }
+$main = if ($gitDir) { Split-Path -Parent $gitDir } else { $root }
+$shared = Join-Path (Split-Path -Parent $main) 'JustAC\tools'
 # @(...) forces an array so a single file isn't splatted character-by-character.
 if ($Files) { $Files = @($Files | ForEach-Object { (Resolve-Path $_).Path }) }
 

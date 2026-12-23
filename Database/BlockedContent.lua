@@ -1,4 +1,4 @@
--- BlockedContent.lua - Static blocked quests and dangerous services lookup tables
+-- BlockedContent.lua - quests never automated, and dialog options that act the moment they are taken
 
 local ADDON_NAME, JustQuest = ...
 

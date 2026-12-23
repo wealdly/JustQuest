@@ -9,16 +9,12 @@ local Config = {}
 -- ============================================================
 
 local database = {}
-local debugMode = false
 local dbObj = nil
+local DEFAULTS = JustQuest.Constants.DEFAULTS
 
 -- ============================================================
 -- Utilities
 -- ============================================================
-
-local function GetDefaults()
-    return JustQuest.Constants and JustQuest.Constants.DEFAULTS or { profile = {} }
-end
 
 local function Debug(msg)
     local services = JustQuest.Core.GetModule("Services")
@@ -28,25 +24,14 @@ local function Debug(msg)
     end
     
     -- Fallback before Services loads
-    if debugMode then
+    if Config.Get(nil, "debugMode") then
         print("|cff00ccffJQ Config:|r " .. tostring(msg))
     end
 end
 
-local function GetValueWithFallback(profile, defaults, module, key)
-    local value
-    if module then
-        value = profile[module] and profile[module][key]
-        if value == nil and defaults.profile and defaults.profile[module] then
-            value = defaults.profile[module][key]
-        end
-    else
-        value = profile[key]
-        if value == nil and defaults.profile then
-            value = defaults.profile[key]
-        end
-    end
-    return value
+local function Lookup(profile, module, key)
+    if module then profile = profile and profile[module] end
+    if profile then return profile[key] end
 end
 
 -- ============================================================
@@ -54,63 +39,38 @@ end
 -- ============================================================
 
 function Config.Get(module, key)
-    if not database or not database.profile then 
-        local defaults = GetDefaults()
-        if module and defaults.profile and defaults.profile[module] then
-            return defaults.profile[module][key]
-        else
-            return defaults.profile and defaults.profile[key]
-        end
-    end
-    
-    local profile = database.profile
-    local defaults = GetDefaults()
-    return GetValueWithFallback(profile, defaults, module, key)
+    local value = Lookup(database.profile, module, key)
+    if value == nil then value = Lookup(DEFAULTS.profile, module, key) end
+    return value
+end
+
+-- Calls a function of another module, if the module is there.
+local function Tell(name, method, ...)
+    local module = JustQuest.Core.GetModule(name)
+    if module and module[method] then module[method](...) end
 end
 
 function Config.Set(module, key, value)
-    if not database or not database.profile then return end
+    if not database.profile then return end
     
     if module then
         database.profile[module] = database.profile[module] or {}
         database.profile[module][key] = value
     else
         database.profile[key] = value
-        if key == "debugMode" then
-            debugMode = value and true or false
-        end
     end
     
     if not module and key == "enabled" then
         JustQuest.Core.SetupEvents()
     end
     
-    if module == "gossip" and (key == "whitelist" or key == "blacklistAdded" or key == "blacklistRemoved") then
-        local safetyEngine = JustQuest.Core.GetModule("SafetyEngine")
-        if safetyEngine and safetyEngine.RebuildLists then
-            safetyEngine.RebuildLists()
-        end
-    end
-    
-    if module == "containers" and (key == "whitelist" or key == "blacklist" or key == "enabled"
-                                   or key == "mode" or key == "openQuestLoot") then
-        local containerEngine = JustQuest.Core.GetModule("ContainerEngine")
-        if containerEngine and containerEngine.RefreshConfigCache then
-            containerEngine.RefreshConfigCache()
-        end
-    end
+    if module == "gossip" then Tell("SafetyEngine", "RebuildLists") end
 
     if not module and key == "debugMode" then
-        JustQuest._debugMode = (value and true) or false
         -- Push to Services cache so Services.Debug() never needs GetModule
-        local services = JustQuest.Core.GetModule("Services")
-        if services and services.SetDebugMode then
-            services.SetDebugMode(value)
-        end
+        Tell("Services", "SetDebugMode", value)
         Debug("Debug mode " .. (value and "enabled" or "disabled"))
     end
-
-    Config.Save()
 end
 
 -- Account-wide settings (AceDB's global section; defaults in DEFAULTS.global). Without AceDB
@@ -121,8 +81,7 @@ function Config.GetGlobal(key)
     local store = dbObj and dbObj.global or sessionGlobal
     local value = store[key]
     if value == nil then
-        local defaults = GetDefaults().global
-        value = defaults and defaults[key]
+        value = DEFAULTS.global[key]
     end
     return value
 end
@@ -132,32 +91,22 @@ function Config.SetGlobal(key, value)
     store[key] = value
 end
 
-function Config.Save()
-    -- AceDB already persists the live profile under profiles[profileKey].
-    -- "profile" is one of AceDB's own section keys, so writing the flat
-    -- profile there makes AceDB's logout cleanup call next() on a boolean.
-    if JustQuestDB and not dbObj then
-        JustQuestDB.profile = database.profile
-    end
-end
-
-function Config.IsDebugMode()
-    return debugMode
-end
-
 -- ============================================================
 -- Gossip List Management
 -- ============================================================
 
-function Config.AddGossipWhitelist(text)
+-- The text as the lists store it, or nil (with a debug line) when it can't be listed.
+local function CleanListText(text, action)
     local services = JustQuest.Core.GetModule("Services")
     if not services then return end
-    
     local isValid, cleanText, reason = services.ValidateTextForLists(text)
-    if not isValid then
-        Debug("Cannot add to whitelist: " .. tostring(reason))
-        return false
-    end
+    if isValid then return cleanText end
+    Debug("Cannot " .. action .. ": " .. tostring(reason))
+end
+
+function Config.AddGossipWhitelist(text)
+    local cleanText = CleanListText(text, "add to whitelist")
+    if not cleanText then return false end
     
     -- Add to whitelist (deduplicate)
     local whitelist = Config.Get("gossip", "whitelist") or {}
@@ -175,14 +124,8 @@ function Config.AddGossipWhitelist(text)
 end
 
 function Config.RemoveGossipWhitelist(text)
-    local services = JustQuest.Core.GetModule("Services")
-    if not services then return end
-    
-    local isValid, cleanText, reason = services.ValidateTextForLists(text)
-    if not isValid then
-        Debug("Cannot remove from whitelist: " .. tostring(reason))
-        return false
-    end
+    local cleanText = CleanListText(text, "remove from whitelist")
+    if not cleanText then return false end
     
     local whitelist = Config.Get("gossip", "whitelist") or {}
     for i = #whitelist, 1, -1 do
@@ -236,14 +179,8 @@ function Config.GetGossipBlacklist()
 end
 
 function Config.AddGossipBlacklist(text)
-    local services = JustQuest.Core.GetModule("Services")
-    if not services then return end
-    
-    local isValid, cleanText, reason = services.ValidateTextForLists(text)
-    if not isValid then
-        Debug("Cannot add to blacklist: " .. tostring(reason))
-        return false
-    end
+    local cleanText = CleanListText(text, "add to blacklist")
+    if not cleanText then return false end
     
     for _, keyword in ipairs(Config.GetGossipBlacklist()) do
         if keyword == cleanText then
@@ -266,14 +203,8 @@ function Config.AddGossipBlacklist(text)
 end
 
 function Config.RemoveGossipBlacklist(text)
-    local services = JustQuest.Core.GetModule("Services")
-    if not services then return end
-    
-    local isValid, cleanText, reason = services.ValidateTextForLists(text)
-    if not isValid then
-        Debug("Cannot remove from blacklist: " .. tostring(reason))
-        return false
-    end
+    local cleanText = CleanListText(text, "remove from blacklist")
+    if not cleanText then return false end
     
     local added = GossipBlacklistSet("blacklistAdded")
     if added[cleanText] then
@@ -350,131 +281,80 @@ local function MigrateQuestItems(profile)
 end
 
 -- ============================================================
--- Quest Blacklist Management
+-- Quest and Container Lists
 -- ============================================================
 
+-- Saved lists keyed by quest or item ID. A nil value removes the entry. Returns whether the
+-- list changed: an entry already there keeps its value.
+local function SetListEntry(module, key, id, value)
+    if type(id) ~= "number" then return false end
+
+    local list = Config.Get(module, key) or {}
+    local adding, listed = value ~= nil, list[id] and true or false
+    if adding == listed then return false end
+
+    list[id] = value
+    Config.Set(module, key, list)
+    Debug((adding and "Added " or "Removed ") .. id .. (adding and " to " or " from ") .. module .. "." .. key)
+    return true
+end
+
 function Config.AddQuestBlacklist(questID)
-    if not questID or type(questID) ~= "number" then return end
-    
-    local blockedQuests = Config.Get("quest", "blockedQuests") or {}
-    if blockedQuests[questID] then return end
-    
-    blockedQuests[questID] = true
-    Config.Set("quest", "blockedQuests", blockedQuests)
-    
-    Debug("Added quest to blacklist: " .. questID)
+    return SetListEntry("quest", "blockedQuests", questID, true)
 end
 
 function Config.RemoveQuestBlacklist(questID)
-    if not questID or type(questID) ~= "number" then return end
-    
-    local blockedQuests = Config.Get("quest", "blockedQuests") or {}
-    if not blockedQuests[questID] then return end
-    
-    blockedQuests[questID] = nil
-    Config.Set("quest", "blockedQuests", blockedQuests)
-    
-    Debug("Removed quest from blacklist: " .. questID)
+    return SetListEntry("quest", "blockedQuests", questID, nil)
 end
 
 function Config.GetQuestBlacklist()
     return Config.Get("quest", "blockedQuests") or {}
 end
 
--- ============================================================
--- Currency Quest Whitelist Management
--- ============================================================
-
+-- Quests allowed to spend currencies without asking.
 function Config.AddCurrencyQuestWhitelist(questID, questTitle, currencyText)
-    if not questID or type(questID) ~= "number" then return end
-
-    local whitelist = Config.Get("quest", "currencyQuestWhitelist") or {}
-    if whitelist[questID] then return end
-
-    whitelist[questID] = {
+    return SetListEntry("quest", "currencyQuestWhitelist", questID, {
         title = questTitle or "Unknown Quest",
         currencies = currencyText or "",
-    }
-    Config.Set("quest", "currencyQuestWhitelist", whitelist)
-
-    Debug("Added quest to currency whitelist: " .. questID)
+    })
 end
 
 function Config.RemoveCurrencyQuestWhitelist(questID)
-    if not questID or type(questID) ~= "number" then return end
-
-    local whitelist = Config.Get("quest", "currencyQuestWhitelist") or {}
-    if not whitelist[questID] then return end
-
-    whitelist[questID] = nil
-    Config.Set("quest", "currencyQuestWhitelist", whitelist)
-
-    Debug("Removed quest from currency whitelist: " .. questID)
+    return SetListEntry("quest", "currencyQuestWhitelist", questID, nil)
 end
 
 function Config.GetCurrencyQuestWhitelist()
     return Config.Get("quest", "currencyQuestWhitelist") or {}
 end
 
--- ============================================================
--- Container Whitelist/Blacklist Management
--- ============================================================
-
 function Config.AddContainerWhitelist(itemID, itemName)
-    if not itemID or type(itemID) ~= "number" then return false end
-    
-    local whitelist = Config.Get("containers", "whitelist") or {}
-    if whitelist[itemID] then return false end
-    
-    whitelist[itemID] = itemName or true
-    Config.Set("containers", "whitelist", whitelist)
-    
-    Debug("Added container to whitelist: " .. itemID .. (itemName and (" (" .. itemName .. ")") or ""))
-    return true
+    return SetListEntry("containers", "whitelist", itemID, itemName or true)
 end
 
 function Config.RemoveContainerWhitelist(itemID)
-    if not itemID or type(itemID) ~= "number" then return false end
-    
-    local whitelist = Config.Get("containers", "whitelist") or {}
-    if not whitelist[itemID] then return false end
-    
-    whitelist[itemID] = nil
-    Config.Set("containers", "whitelist", whitelist)
-    
-    Debug("Removed container from whitelist: " .. itemID)
-    return true
+    return SetListEntry("containers", "whitelist", itemID, nil)
 end
 
 function Config.AddContainerBlacklist(itemID, itemName)
-    if not itemID or type(itemID) ~= "number" then return false end
-    
-    local blacklist = Config.Get("containers", "blacklist") or {}
-    if blacklist[itemID] then return false end
-    
-    blacklist[itemID] = itemName or true
-    Config.Set("containers", "blacklist", blacklist)
-    
-    Debug("Added container to blacklist: " .. itemID .. (itemName and (" (" .. itemName .. ")") or ""))
-    return true
+    return SetListEntry("containers", "blacklist", itemID, itemName or true)
 end
 
 function Config.RemoveContainerBlacklist(itemID)
-    if not itemID or type(itemID) ~= "number" then return false end
-    
-    local blacklist = Config.Get("containers", "blacklist") or {}
-    if not blacklist[itemID] then return false end
-    
-    blacklist[itemID] = nil
-    Config.Set("containers", "blacklist", blacklist)
-    
-    Debug("Removed container from blacklist: " .. itemID)
-    return true
+    return SetListEntry("containers", "blacklist", itemID, nil)
 end
 
+-- What each containers.mode opens, as the options panel and /jq container list name it.
+Config.CONTAINER_MODES = {
+    list = "My list only",
+    safe = "Openable containers (clams, chests, coin sacks)",
+}
+
 -- ============================================================
--- Frame Inspection
+-- Chat output helpers
 -- ============================================================
+
+local function OnOff(value) return value and "|cff00ff00ON|r" or "|cffff6666OFF|r" end
+local function YesNo(value) return value and "|cff00ff00yes|r" or "|cffff6666no|r" end
 
 -- ============================================================
 -- Window probe (diagnostic)
@@ -586,13 +466,11 @@ function Config.ProbeWindows()
     -- Our own state first. A window that "did nothing" is usually a toggle that is off, and
     -- reading that off the dump beats inferring it from what didn't happen. Auto-climb only
     -- matters while the Torghast layer picker is up, and Torghast doesn't exist on Forever.
-    local delveMod = JustQuest.Core.GetModule("DelveEngine")
     local picker = _G.TorghastLevelPickerFrame
-    if not JustQuest.Constants.IS_FOREVER and picker and probeCall(picker.IsShown, picker)
-       and delveMod and delveMod.GetEntranceState then
-        local s = delveMod.GetEntranceState()
-        print(("|cffffcc00JustQuest:|r autoClimb=%s"):format(probeBool(s.autoClimb)))
-        if not s.autoClimb then
+    if not JustQuest.Constants.IS_FOREVER and picker and probeCall(picker.IsShown, picker) then
+        local autoClimb = Config.Get(nil, "enabled") and Config.Get("torghast", "autoClimb")
+        print(("|cffffcc00JustQuest:|r autoClimb=%s"):format(probeBool(autoClimb)))
+        if not autoClimb then
             print("  |cff888888auto-climb is off — /jq torghast climb|r")
         end
     end
@@ -632,6 +510,15 @@ function Config.ProbeWindows()
     print("|cff00ccff===========================================|r")
 end
 
+-- ============================================================
+-- Frame Inspection
+-- ============================================================
+
+local INSPECT_FRAMES = {
+    "QuestFrame", "QuestFrameGreetingPanel", "QuestFrameDetailPanel",
+    "QuestFrameProgressPanel", "QuestFrameRewardPanel", "GossipFrame",
+}
+
 function Config.InspectCurrentFrame()
     print("|cff00ccff========== JustQuest Frame Inspector ==========|r")
     
@@ -650,6 +537,7 @@ function Config.InspectCurrentFrame()
     
     -- Processing State
     local safety = JustQuest.Core.GetModule("SafetyEngine")
+    local gossipEngine = JustQuest.Core.GetModule("GossipEngine")
     print("|cffffcc00Processing State:|r " .. (safety and safety.GetState() or "UNKNOWN"))
     if safety and safety.GetReason() then
         print("  Reason: " .. safety.GetReason())
@@ -657,32 +545,15 @@ function Config.InspectCurrentFrame()
     
     -- Frame Visibility
     print("|cffffcc00Visible Frames:|r")
-    local frameCount = 0
-    if QuestFrame and QuestFrame:IsShown() then 
-        print("  - QuestFrame")
-        frameCount = frameCount + 1
+    local anyFrame = false
+    for _, name in ipairs(INSPECT_FRAMES) do
+        local frame = _G[name]
+        if frame and frame:IsShown() then
+            print("  - " .. name)
+            anyFrame = true
+        end
     end
-    if QuestFrameGreetingPanel and QuestFrameGreetingPanel:IsShown() then 
-        print("  - QuestFrameGreetingPanel")
-        frameCount = frameCount + 1
-    end
-    if QuestFrameDetailPanel and QuestFrameDetailPanel:IsShown() then 
-        print("  - QuestFrameDetailPanel")
-        frameCount = frameCount + 1
-    end
-    if QuestFrameProgressPanel and QuestFrameProgressPanel:IsShown() then 
-        print("  - QuestFrameProgressPanel")
-        frameCount = frameCount + 1
-    end
-    if QuestFrameRewardPanel and QuestFrameRewardPanel:IsShown() then 
-        print("  - QuestFrameRewardPanel")
-        frameCount = frameCount + 1
-    end
-    if GossipFrame and GossipFrame:IsShown() then 
-        print("  - GossipFrame")
-        frameCount = frameCount + 1
-    end
-    if frameCount == 0 then
+    if not anyFrame then
         print("  |cffff6666None|r")
     end
     
@@ -722,9 +593,6 @@ function Config.InspectCurrentFrame()
         print("|cffffcc00Gossip Options:|r " .. #options .. " total")
         
         if #options > 0 then
-            local safetyEngine = JustQuest.Core.GetModule("SafetyEngine")
-            local gossipEngine = JustQuest.Core.GetModule("GossipEngine")
-
             -- Menu-level state first: which branch runs at all. A service that won't fire is
             -- more often explained by this than by anything about the option itself.
             if gossipEngine and gossipEngine.ExplainMenu then
@@ -740,8 +608,8 @@ function Config.InspectCurrentFrame()
             for i, option in ipairs(options) do
                 -- Not `a and b or true`: that reads true even when the option is unavailable.
                 local available = true
-                if safetyEngine then available = safetyEngine.OptionIsAvailable(option) end
-                local isBlacklisted = safetyEngine and safetyEngine.IsBlacklisted(option) or false
+                if safety then available = safety.OptionIsAvailable(option) end
+                local isBlacklisted = safety and safety.IsBlacklisted(option) or false
 
                 local status = available and "|cff00ff00[ok]|r" or "|cff888888[unavailable]|r"
                 local flags = ""
@@ -750,11 +618,10 @@ function Config.InspectCurrentFrame()
                 local autoSelect = option.selectOptionWhenOnlyOption
                 if autoSelect == false then flags = flags .. " |cffffaa00[NO-AUTOSELECT]|r" end
 
-                local optionType = option.type and (" |cff888888(type:" .. option.type .. ")|r") or ""
                 local icon = option.icon and (" icon:" .. option.icon) or ""
                 if option.overrideIconID then icon = icon .. "/override:" .. option.overrideIconID end
 
-                print("    " .. status .. " " .. i .. ". " .. (option.name or "Unknown") .. optionType .. icon .. flags)
+                print("    " .. status .. " " .. i .. ". " .. (option.name or "Unknown") .. icon .. flags)
                 -- The engine's own verdict. Service detection is heuristic (there is no per-option
                 -- service type in the API), so this is the line that says whether a vendor was
                 -- actually recognised as one.
@@ -816,15 +683,15 @@ function Config.InspectCurrentFrame()
     local enabled = Config.Get(nil, "enabled")
     local questEnabled = Config.Get("quest", "enabled")
     local gossipEnabled = Config.Get("gossip", "enabled")
-    print("  Master: " .. (enabled and "|cff00ff00ON|r" or "|cffff6666OFF|r"))
-    print("  Quest: " .. (questEnabled and "|cff00ff00ON|r" or "|cffff6666OFF|r"))
-    print("  Gossip: " .. (gossipEnabled and "|cff00ff00ON|r" or "|cffff6666OFF|r"))
+    print("  Master: " .. OnOff(enabled))
+    print("  Quest: " .. OnOff(questEnabled))
+    print("  Gossip: " .. OnOff(gossipEnabled))
     
     if services then
         local canAutomate = services.CanAutomate and services.CanAutomate() or false
         local contextAllowed = services.IsAutomationContextAllowed and services.IsAutomationContextAllowed() or false
-        print("  Can Automate: " .. (canAutomate and "|cff00ff00yes|r" or "|cffff6666no|r"))
-        print("  Context: " .. (contextAllowed and "|cff00ff00yes|r" or "|cffff6666no|r (invalid frame)"))
+        print("  Can Automate: " .. YesNo(canAutomate))
+        print("  Context: " .. YesNo(contextAllowed) .. (contextAllowed and "" or " (invalid frame)"))
         if services.GetActiveInteractions then
             local open = services.GetActiveInteractions()
             print("  NPC interactions: " .. (#open > 0 and table.concat(open, ", ") or "none"))
@@ -834,17 +701,13 @@ function Config.InspectCurrentFrame()
         end
     end
     
-    -- Recent Selections (if SafetyEngine available)
-    local safetyEngine = JustQuest.Core.GetModule("SafetyEngine")
-    if safetyEngine and npcGUID then
-        local gossipEngine = JustQuest.Core.GetModule("GossipEngine")
-        if gossipEngine and gossipEngine.GetStateInfo then
-            local stateInfo = gossipEngine.GetStateInfo()
-            if stateInfo then
-                print("|cffffcc00Gossip Engine State:|r")
-                print("  Chain Depth: " .. (stateInfo.chainDepth or 0))
-                print("  Automation Halted: " .. (stateInfo.automationHalted and "|cffff0000YES|r" or "|cff00ff00NO|r"))
-            end
+    -- Gossip engine state
+    if npcGUID and gossipEngine and gossipEngine.GetStateInfo then
+        local stateInfo = gossipEngine.GetStateInfo()
+        if stateInfo then
+            print("|cffffcc00Gossip Engine State:|r")
+            print("  Chain Depth: " .. (stateInfo.chainDepth or 0))
+            print("  Automation Halted: " .. (stateInfo.automationHalted and "|cffff0000YES|r" or "|cff00ff00NO|r"))
         end
     end
     
@@ -854,6 +717,28 @@ end
 -- ============================================================
 -- Slash Commands
 -- ============================================================
+
+-- Turns a setting on or off, or flips it when `word` is empty, and says so.
+local function SetSwitch(module, key, word, label)
+    local value = word == "on"
+    if word == "" then value = not Config.Get(module, key) end
+    Config.Set(module, key, value)
+    print("|cff00ccffJustQuest:|r " .. label .. " " .. OnOff(value))
+end
+
+local function PrintContainerList(list, heading, emptyText)
+    local count = 0
+    for _ in pairs(list) do count = count + 1 end
+    if count == 0 then
+        print(heading .. " " .. emptyText)
+        return
+    end
+    print(heading .. " " .. count .. " containers")
+    for itemID, value in pairs(list) do
+        local itemName = type(value) == "string" and value or C_Item.GetItemNameByID(itemID) or "Unknown"
+        print("  " .. itemID .. " - " .. itemName)
+    end
+end
 
 local function HandleSlashCommand(msg)
     local cmd, rest = strsplit(" ", msg, 2)
@@ -938,16 +823,16 @@ local function HandleSlashCommand(msg)
         local debug = Config.Get(nil, "debugMode")
         
         print("|cff00ccff========== JustQuest Status ==========|r")
-        print("  Addon: " .. (enabled and "|cff00ff00ON|r" or "|cffff6666OFF|r"))
-        print("  Quest Automation: " .. (questEnabled and "|cff00ff00ON|r" or "|cffff6666OFF|r"))
-        print("  Gossip Automation: " .. (gossipEnabled and "|cff00ff00ON|r" or "|cffff6666OFF|r"))
-        print("  Debug Logging: " .. (debug and "|cff00ff00ON|r" or "|cffff6666OFF|r"))
-        print("  Capture: " .. (JustQuestCapture and JustQuestCapture.on and "|cff00ff00ON|r" or "|cffff6666OFF|r"))
+        print("  Addon: " .. OnOff(enabled))
+        print("  Quest Automation: " .. OnOff(questEnabled))
+        print("  Gossip Automation: " .. OnOff(gossipEnabled))
+        print("  Debug Logging: " .. OnOff(debug))
+        print("  Capture: " .. OnOff(JustQuestCapture and JustQuestCapture.on))
         
         local services = JustQuest.Core.GetModule("Services")
         if services then
             local canAutomate = services.CanAutomate and services.CanAutomate() or false
-            print("  Can Automate: " .. (canAutomate and "|cff00ff00yes|r" or "|cffff6666no|r"))
+            print("  Can Automate: " .. YesNo(canAutomate))
         end
         
         print("|cff00ccff" .. string.rep("=", 38) .. "|r")
@@ -1011,14 +896,7 @@ local function HandleSlashCommand(msg)
     if cmd == "delve" or cmd == "d" then
         local sub = (rest and strsplit(" ", rest):lower()) or ""
         if sub == "on" or sub == "off" or sub == "" then
-            local value
-            if sub == "" then
-                value = not Config.Get("delve", "autoAcceptPower")
-            else
-                value = (sub == "on")
-            end
-            Config.Set("delve", "autoAcceptPower", value)
-            print("|cff00ccffJustQuest:|r Delve power auto-take " .. (value and "|cff00ff00ON|r" or "|cffff6666OFF|r"))
+            SetSwitch("delve", "autoAcceptPower", sub, "Delve power auto-take")
         elseif sub == "check" or sub == "status" then
             local delve = JustQuest.Core.GetModule("DelveEngine")
             local inDelve = delve and delve.IsInDelve and delve.IsInDelve()
@@ -1036,14 +914,7 @@ local function HandleSlashCommand(msg)
     if cmd == "torghast" or cmd == "tg" then
         local sub = (rest and strsplit(" ", rest):lower()) or ""
         if sub == "on" or sub == "off" or sub == "" then
-            local value
-            if sub == "" then
-                value = not Config.Get("torghast", "autoSelectPower")
-            else
-                value = (sub == "on")
-            end
-            Config.Set("torghast", "autoSelectPower", value)
-            print("|cff00ccffJustQuest:|r Anima power auto-select " .. (value and "|cff00ff00ON|r" or "|cffff6666OFF|r"))
+            SetSwitch("torghast", "autoSelectPower", sub, "Anima power auto-select")
         elseif sub == "frame" then
             local delve = JustQuest.Core.GetModule("DelveEngine")
             if delve and delve.DumpFrame then
@@ -1061,9 +932,7 @@ local function HandleSlashCommand(msg)
                 print("|cffff6666JustQuest:|r DelveEngine unavailable")
             end
         elseif sub == "climb" then
-            local value = not Config.Get("torghast", "autoClimb")
-            Config.Set("torghast", "autoClimb", value)
-            print("|cff00ccffJustQuest:|r Auto-climb (highest layer) " .. (value and "|cff00ff00ON|r" or "|cffff6666OFF|r"))
+            SetSwitch("torghast", "autoClimb", "", "Auto-climb (highest layer)")
         elseif sub == "normal" or sub == "farming" then
             Config.Set("torghast", "mode", sub)
             print("|cff00ccffJustQuest:|r Picking for " .. (sub == "farming" and "farming" or "clearing"))
@@ -1071,38 +940,31 @@ local function HandleSlashCommand(msg)
             -- The texture kit is the whole gate, and it can only be seen with a choice open.
             -- Printing it is how you confirm the gate fires here, and how you find out what
             -- kit other content (delve curios, evergreen power choices) actually uses.
-            local kit
-            if C_PlayerChoice and C_PlayerChoice.GetCurrentPlayerChoiceInfo then
-                local ok, info = pcall(C_PlayerChoice.GetCurrentPlayerChoiceInfo)
-                if ok and info then kit = info.uiTextureKit end
-            end
+            local info = probeCall(C_PlayerChoice and C_PlayerChoice.GetCurrentPlayerChoiceInfo)
+            local kit = info and info.uiTextureKit
             print("|cff00ccffJustQuest:|r auto-select powers: " .. tostring(Config.Get("torghast", "autoSelectPower"))
                   .. " (picking for " .. tostring(Config.Get("torghast", "mode"))
                   .. ", auto-reroll: " .. tostring(Config.Get("torghast", "autoReroll")) .. ")")
             if kit then
-                local scored = (kit == "jailerstower")
+                local delve = JustQuest.Core.GetModule("DelveEngine")
+                local scored = delve and delve.IsScoredKit(kit)
                 print("  choice on screen uses kit: |cffffd100" .. kit .. "|r "
                       .. (scored and "|cff00ff00(scored)|r" or "|cff888888(not scored — left to you)|r"))
-                -- Rarity and type both come free in the payload and both feed scoring. The type
-                -- art IDs were read from the game's file listing rather than observed in play,
-                -- so printing them here is how they get confirmed.
-                local TYPES = { [3446882] = "offense", [3446881] = "defense", [3446883] = "utility" }
+                local animaPowers = JustQuest.Database.AnimaPowerDB
+                local types = animaPowers and animaPowers.POWER_TYPE or {}
                 local RARITY = { [0] = "Common", [1] = "Uncommon", [2] = "Rare", [3] = "Epic" }
-                local ok2, info2 = pcall(C_PlayerChoice.GetCurrentPlayerChoiceInfo)
                 -- Choice-level flags. Both of these have names that read like "don't touch this"
                 -- and mean something narrower: requiresSelection only removes the close button,
                 -- and the waiting flag is true whenever a choice is simply open. Printed because
                 -- misreading either one silently disables the whole feature.
-                if ok2 and info2 then
-                    local waiting = select(2, pcall(C_PlayerChoice.IsWaitingForPlayerChoiceResponse))
-                    print(("    |cff888888choiceID=%s requiresSelection=%s (modal only) waitingForPlayer=%s|r"):format(
-                        tostring(info2.choiceID), tostring(info2.requiresSelection), tostring(waiting)))
-                end
-                for i, opt in ipairs((ok2 and info2 and info2.options) or {}) do
+                local waiting = select(2, pcall(C_PlayerChoice.IsWaitingForPlayerChoiceResponse))
+                print(("    |cff888888choiceID=%s requiresSelection=%s (modal only) waitingForPlayer=%s|r"):format(
+                    tostring(info.choiceID), tostring(info.requiresSelection), tostring(waiting)))
+                for i, opt in ipairs(info.options or {}) do
                     print(("    %d. %s |cff888888rarity=%s type=%s spellID=%s|r"):format(
                         i, tostring(opt.header),
                         RARITY[opt.rarity] or tostring(opt.rarity),
-                        TYPES[opt.typeArtID] or ("?" .. tostring(opt.typeArtID)),
+                        types[opt.typeArtID] or ("?" .. tostring(opt.typeArtID)),
                         tostring(opt.spellID)))
                 end
             else
@@ -1131,46 +993,15 @@ local function HandleSlashCommand(msg)
             
             print("|cff00ccff========== Container Lists ==========|r")
             
-            local whiteCount = 0
-            for itemID, value in pairs(whitelist) do
-                whiteCount = whiteCount + 1
-            end
-            
-            if whiteCount > 0 then
-                print("|cff00ff00Whitelist:|r " .. whiteCount .. " containers")
-                for itemID, value in pairs(whitelist) do
-                    local itemName = type(value) == "string" and value or C_Item.GetItemNameByID(itemID) or "Unknown"
-                    print("  " .. itemID .. " - " .. itemName)
-                end
-            else
-                print("|cff00ff00Whitelist:|r Empty (openable containers are auto-detected by mode)")
-            end
-            
+            PrintContainerList(whitelist, "|cff00ff00Whitelist:|r",
+                "Empty (openable containers are auto-detected by mode)")
             print("")
-            
-            local blackCount = 0
-            for itemID, value in pairs(blacklist) do
-                blackCount = blackCount + 1
-            end
-            
-            if blackCount > 0 then
-                print("|cffff6666Blacklist:|r " .. blackCount .. " containers")
-                for itemID, value in pairs(blacklist) do
-                    local itemName = type(value) == "string" and value or C_Item.GetItemNameByID(itemID) or "Unknown"
-                    print("  " .. itemID .. " - " .. itemName)
-                end
-            else
-                print("|cffff6666Blacklist:|r Empty")
-            end
+            PrintContainerList(blacklist, "|cffff6666Blacklist:|r", "Empty")
             
             print("|cff00ccff" .. string.rep("=", 39) .. "|r")
             
-            local modeLabels = {
-                list = "My list only",
-                safe = "Openable containers (clams, chests, coin sacks)",
-            }
             local mode = Config.Get("containers", "mode") or "safe"
-            print("|cff888888Auto-open mode: |cff00ff00" .. (modeLabels[mode] or mode) .. "|r|r")
+            print("|cff888888Auto-open mode: |cff00ff00" .. (Config.CONTAINER_MODES[mode] or mode) .. "|r|r")
             return
         end
         
@@ -1241,24 +1072,8 @@ function Config.ShowConfig()
     if configUI and configUI.ShowConfig then
         configUI.ShowConfig()
     else
-        local services = JustQuest.Core.GetModule("Services")
-        if services then
-            services.Debug("Config", "Options panel not available - use slash commands: /jq help")
-        else
-            print("|cff00ccffJustQuest:|r Options panel not available - use slash commands: /jq help")
-        end
+        print("|cff00ccffJustQuest:|r Options panel not available - use slash commands: /jq help")
     end
-end
-
-function Config.CreateAccessor(module, key)
-    return {
-        get = function() 
-            return Config.Get(module, key) 
-        end,
-        set = function(info, value) 
-            Config.Set(module, key, value) 
-        end
-    }
 end
 
 -- ============================================================
@@ -1266,25 +1081,20 @@ end
 -- ============================================================
 
 function Config.Initialize()
-    local defaultConfig = GetDefaults()
-
     -- Prefer AceDB for robust profile handling
     if LibStub then
         local AceDB = LibStub("AceDB-3.0", true)
         if AceDB then
             local ok, res = pcall(function()
-                return AceDB:New("JustQuestDB", defaultConfig, true)
+                return AceDB:New("JustQuestDB", DEFAULTS, true)
             end)
             if ok and res then
                 dbObj = res
-                database.profile = dbObj.profile or (defaultConfig.profile or {})
-                -- Drop the stray copy older versions saved next to AceDB's data
+                database.profile = dbObj.profile
+                -- "profile" is one of AceDB's own section keys: a flat profile left there (by the
+                -- no-AceDB fallback or an old version) makes its logout cleanup call next() on a
+                -- boolean.
                 rawset(JustQuestDB, "profile", nil)
-                -- Quest sharing moved to JustShare, which saves its own; nothing reads these now.
-                local char = dbObj.char
-                if type(char) == "table" then
-                    char.shareOffered, char.shareIntroShown, char.shareWindowAt = nil, nil, nil
-                end
             end
         end
     end
@@ -1294,17 +1104,13 @@ function Config.Initialize()
         if JustQuestDB and JustQuestDB.profile then
             database.profile = JustQuestDB.profile
         else
-            database.profile = defaultConfig.profile or {}
+            database.profile = DEFAULTS.profile
         end
     end
 
-    -- Set debug mode
-    debugMode = database.profile.debugMode or false
-    -- Mirror into a lightweight global for early debug checks
-    JustQuest._debugMode = debugMode and true or false
     -- Debug is saved, so it carries into new sessions unnoticed. Initialize runs at
     -- ADDON_LOADED, before chat is ready, hence the delay.
-    if debugMode and C_Timer and C_Timer.After then
+    if Config.Get(nil, "debugMode") and C_Timer and C_Timer.After then
         C_Timer.After(2, function()
             print("|cff00ccffJustQuest:|r Debug logging is still on from your last session. Type /jq debug off"
                 .. " (or untick Options > Advanced > Debug Mode) to stop the extra chat lines.")
@@ -1320,21 +1126,15 @@ function Config.Initialize()
     end
 
     if dbObj and dbObj.RegisterCallback then
-        -- Several modules keep their own copy of settings (the gossip list sets, the container
-        -- cache, event registration, the debug flag) refreshed only by Config.Set. A profile
+        -- Several modules keep their own copy of settings (the gossip list sets, event
+        -- registration, the debug flag) refreshed only by Config.Set. A profile
         -- switch, reset or copy swaps the values underneath them, so refresh every one here.
         local function OnProfileSwapped()
             database.profile = dbObj.profile or database.profile
             MigrateGossipBlacklist(database.profile)
             MigrateQuestItems(database.profile)
-            debugMode = database.profile.debugMode or false
-            JustQuest._debugMode = debugMode and true or false
-            local services = JustQuest.Core.GetModule("Services")
-            if services and services.SetDebugMode then services.SetDebugMode(debugMode) end
-            local safetyEngine = JustQuest.Core.GetModule("SafetyEngine")
-            if safetyEngine and safetyEngine.RebuildLists then safetyEngine.RebuildLists() end
-            local containerEngine = JustQuest.Core.GetModule("ContainerEngine")
-            if containerEngine and containerEngine.RefreshConfigCache then containerEngine.RefreshConfigCache() end
+            Tell("Services", "SetDebugMode", Config.Get(nil, "debugMode"))
+            Tell("SafetyEngine", "RebuildLists")
             JustQuest.Core.SetupEvents()
             Debug("Profile changed via AceDB")
         end
@@ -1343,38 +1143,8 @@ function Config.Initialize()
         dbObj:RegisterCallback("OnProfileCopied", OnProfileSwapped)
     end
 
-    -- Register logout handler
-    local logoutFrame = CreateFrame("FRAME")
-    logoutFrame:RegisterEvent("PLAYER_LOGOUT")
-    logoutFrame:SetScript("OnEvent", function()
-        Config.Save()
-        logoutFrame:UnregisterEvent("PLAYER_LOGOUT")
-    end)
-    
-    -- Initialize sub-sections if not present
-    if not database.profile.gossip then
-        database.profile.gossip = {
-            enabled = true,
-            whitelist = {},
-            blacklistAdded = {},
-            blacklistRemoved = {},
-        }
-    end
     MigrateGossipBlacklist(database.profile)
     MigrateQuestItems(database.profile)
-
-    if not database.profile.quest then
-        database.profile.quest = {
-            enabled = true,
-            acceptEscort = false,
-            acceptPvP = false,
-            acceptRepeatable = true,
-            acceptTrade = true,
-            acceptTrivial = true,
-            autoReward = false,
-            simpleRewardMode = false,
-        }
-    end
 end
 
 -- Expose the database object for ConfigUI module
@@ -1387,8 +1157,5 @@ end
 -- ============================================================
 
 JustQuest.Core.RegisterModule("Config", Config, {})
-
--- Expose Config globally for convenience
-JustQuest.Config = Config
 
 return Config

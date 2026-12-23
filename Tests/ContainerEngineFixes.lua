@@ -54,6 +54,7 @@ local function Context(slots)
     ns.Core.GetModule = function(name) return c.modules[name] end
     ns.Core.ModuleGetter = function(name) return function() return c.modules[name] end end
     ns.Core.SetupEvents = function() end
+    ns.Core.RegisterEvent = function(frame, event) frame:RegisterEvent(event) return true end
     local function Load(path)
         local chunk = assert(loadfile(root.."\\"..path))
         setfenv(chunk, e)
@@ -67,13 +68,11 @@ local function Context(slots)
         FreeBagSlots = function() end,
         ScheduleOnce = function(key, _, callback) c.timers[key] = callback end,
         ScheduleRepeating = function() end,
-        GetTiming = function(_, fallback) return fallback end,
         NoteAutomation = function() c.confirmed = c.confirmed + 1 end,
     }
     c.modules.SafetyEngine = {
         IsState = function(state) return state == "IDLE" end,
         IsBusy = function() return false end,
-        GetStateTime = function() return 10 end,
     }
     c.modules.GameData = { BagTooltipLines = function() return {} end }
     c.config = Load("Core\\Config.lua")
@@ -104,6 +103,34 @@ do
     Equal(c:Count(600), 5, "the whole satchel stack opens")
     Equal(c.confirmed, 5, "each satchel open is credited")
     Equal(c:Count(500), maxRetries, "a refused box is tried no more than the retry cap")
+end
+
+-- A use the server refused still reports success, so only a consumed item is an open. More of the
+-- same item landing in the stack, or the item merely locked by our own use, is not one.
+do
+    local c = Context({ { 600, 3, true } })
+    c.engine.OpenBagContainers()
+    Equal(#c.attempts, 1, "the box is tried")
+    c.bag[1].stackCount = 5
+    c.engine.OnItemLockChanged(0, 1)
+    Equal(c.confirmed, 0, "a growing stack is not an open")
+    Equal(#c.attempts, 1, "and does not start the next one")
+
+    c = Context({ { 600, 1, true } })
+    c.engine.OpenBagContainers()
+    c.bag[1].isLocked = true
+    c.engine.OnItemLockChanged(0, 1)
+    Equal(c.confirmed, 0, "a lock on the unchanged item is not an open")
+    Equal(#c.attempts, 1, "and does not start the next one")
+end
+
+-- Something else in the slot means the box is gone.
+do
+    local c = Context({ { 600, 1, true } })
+    c.engine.OpenBagContainers()
+    c.bag[1] = { itemID = 999, stackCount = 1 }
+    c.engine.OnItemLockChanged(0, 1)
+    Equal(c.confirmed, 1, "a different item in the slot counts as an open")
 end
 
 -- With the loot window up, the open is neither timed out nor charged, and nothing else starts.

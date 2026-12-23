@@ -16,16 +16,11 @@
 import argparse, csv, io, os, re, sys
 from collections import defaultdict
 
+from dump_anima_powers import newest
+
 csv.field_size_limit(10 ** 7)
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-
-
-def newest(csv_dir, prefix):
-    import glob
-    hits = sorted(glob.glob(os.path.join(csv_dir, prefix + ".*.csv")) +
-                  glob.glob(os.path.join(csv_dir, prefix + ".csv")))
-    return hits[-1] if hits else None
 
 
 def tables(src):
@@ -70,10 +65,9 @@ def main():
                 i = int(r["ID"])
             except (ValueError, TypeError):
                 continue
-            if i in curated or True:
-                d = (r.get("Description_lang") or "").strip()
-                if d:
-                    desc[i] = d
+            d = (r.get("Description_lang") or "").strip()
+            if d:
+                desc[i] = d
 
     # --- rank families: "Foo", "Foo x2", "Foo x3" ---------------------------------
     family = defaultdict(dict)

@@ -5,7 +5,7 @@ assert(root, "Pass the JustQuest addon root")
 local function Context(forever)
     local c = { items = {}, selected = {}, halted = {}, choices = 2, now = 100, timers = {} }
     local e = setmetatable({}, { __index = _G })
-    local modules, ns = {}, { Core = {}, _stats = {} }
+    local modules, ns = {}, { Core = {} }
     c.ns = ns
     c.env, c.modules = e, modules
     e._G = e
@@ -76,6 +76,7 @@ local function Context(forever)
     modules.Services = {
         ValidateAutomationPreconditions = function() return not c.popup end,
         IsBlockedForNow = function() return c.popup == true end,
+        RewardPickedByHand = function() return c.env.QuestInfoFrame ~= nil and c.env.QuestInfoFrame.itemChoice > 0 end,
         IsAutomationEnabled = function() return not c.off end,
         FreeBagSlots = function() return c.free, c.freeAny or c.free end,
         RestoreAutomationFrames = function() c.restored = true end,
@@ -118,7 +119,6 @@ for _, simple in ipairs({ false, true }) do
             local c = Context()
             c.config.quest.simpleRewardMode = simple
             c:Add(1, { class = 9, quality = quality, price = 0, usable = false })
-            Equal(c.reward.AllRewardsTrivial(2), false)
             c.reward.ProcessQuestReward(true)
             Equal(#c.selected, 0)
             Equal(c.reason, "special_reward_choice")

@@ -29,8 +29,6 @@ function JustQuest.Core.RegisterModule(name, module, dependencies)
     modules[name] = {
         instance = module,
         dependencies = dependencies or {},
-        initialized = false,
-        enabled = true
     }
     
     table.insert(moduleOrder, name)
@@ -50,113 +48,46 @@ function JustQuest.Core.ModuleGetter(name)
     end
 end
 
--- Topological sort for dependency resolution
-local function ResolveDependencies()
-    local sorted = {}
-    local visited = {}
-    local visiting = {}
-    
-    local function visit(name)
-        if visiting[name] then
-            error("Circular dependency detected involving: " .. name)
-        end
-        if visited[name] then
-            return
-        end
-        
-        visiting[name] = true
-        
-        local module = modules[name]
-        if module then
-            for _, dep in ipairs(module.dependencies) do
-                if not modules[dep] then
-                    error("Missing dependency: " .. dep .. " required by " .. name)
-                end
-                visit(dep)
-            end
-        end
-        
-        visiting[name] = false
-        visited[name] = true
-        table.insert(sorted, name)
-    end
-    
-    for _, name in ipairs(moduleOrder) do
-        visit(name)
-    end
-    
-    moduleOrder = sorted
+local function Debug(module, msg)
+    local services = JustQuest.Core.GetModule("Services")
+    if services then services.Debug(module, msg) end
+end
+
+-- Runs one of our own functions: a failure stops only that one and reaches the player's error
+-- handler, so a part broken by a game update is not silent. (Game calls that are expected to
+-- fail go through Services.SafeCall.) The "SafeCall" name is what /jq capture counts as an error.
+local function Run(label, fn, ...)
+    local ok, err = pcall(fn, ...)
+    if ok then return end
+    Debug("SafeCall", label .. " failed: " .. tostring(err))
+    geterrorhandler()(err)
 end
 
 -- ============================================================
 -- Event Bus
 -- ============================================================
 
+-- RegisterEvent raises for an event the client does not know. One name removed by a patch must
+-- not take the rest of the addon down with it.
+function JustQuest.Core.RegisterEvent(frame, event)
+    local ok, err = pcall(frame.RegisterEvent, frame, event)
+    if not ok then Debug("Core", "Event " .. event .. " unavailable: " .. tostring(err)) end
+    return ok
+end
+
 local eventFrame = CreateFrame("FRAME")
-local registeredEvents = {}
-
--- Event dispatcher mapping
-local EVENT_DISPATCH = {
-    -- Quest events -> QuestEngine
-    QUEST_DETAIL = {"QuestEngine", "OnQuestDetail"},
-    QUEST_PROGRESS = {"QuestEngine", "OnQuestProgress"},
-    QUEST_COMPLETE = {"QuestEngine", "OnQuestComplete"},
-    QUEST_AUTOCOMPLETE = {"QuestEngine", "OnQuestAutoComplete"},
-    -- QUEST_GREETING, GOSSIP_SHOW and GOSSIP_OPTIONS_REFRESHED are listed for registration
-    -- only: HandleSpecialEvent turns each into one coalesced content pass (Services
-    -- dispatch -> QuestEngine -> GossipEngine), so no per-event handler is ever called.
-    QUEST_GREETING = "dispatch",
-    QUEST_LOG_UPDATE = {"QuestEngine", "OnQuestLogUpdate"},
-    QUEST_ACCEPT_CONFIRM = {"QuestEngine", "OnQuestAcceptConfirm"},
-    QUEST_ITEM_UPDATE = {"QuestEngine", "OnQuestItemUpdate"},
-    QUEST_DATA_LOAD_RESULT = {"QuestEngine", "OnQuestDataLoadResult"},
-    
-    PLAYER_CHOICE_UPDATE = {"QuestEngine", "OnPlayerChoiceUpdate"},
-    PLAYER_CHOICE_CLOSE = {"QuestEngine", "OnPlayerChoiceClose"},
-    
-    GOSSIP_SHOW = "dispatch",
-    GOSSIP_CLOSED = {"GossipEngine", "OnGossipClosed"},
-    GOSSIP_OPTIONS_REFRESHED = "dispatch",
-    
-    QUEST_TURNED_IN = {"Core", "OnQuestTurnedIn"},
-    QUEST_ACCEPTED = {"Core", "OnQuestAccepted"},
-    QUEST_FINISHED = {"Core", "OnQuestFinished"},
-    
-    -- Target/modifier events for instant state management
-    MODIFIER_STATE_CHANGED = {"Core", "OnModifierStateChanged"},
-    PLAYER_TARGET_CHANGED = {"Core", "OnPlayerTargetChanged"},
-    
-    -- Zone change recovery for quest-related teleportation
-    PLAYER_ENTERING_WORLD = {"Core", "OnTeleportation"},
-    
-    CINEMATIC_START = {"Core", "OnCinematicStart"},
-    PLAY_MOVIE = {"Core", "OnPlayMovie"},
-
-    -- Vehicle / possess / override-bar control states: stand automation down
-    -- immediately so nothing interacts with the controlling NPC mid-transition.
-    UNIT_ENTERED_VEHICLE = {"Core", "OnControlStateEnter"},
-    UPDATE_OVERRIDE_ACTIONBAR = {"Core", "OnControlStateEnter"},
-    UPDATE_POSSESS_BAR = {"Core", "OnControlStateEnter"},
-}
 
 -- ============================================================
 -- Core Event Handlers
 -- ============================================================
 
-local function PumpQuestCheck()
-    local services = JustQuest.Core.GetModule("Services")
-    if services and services.PumpQuestCheck then
-        local pumpDelay = services.GetTiming("QUEST_PUMP_STANDARD", 0.15)
-        services.PumpQuestCheck("lifecycle", pumpDelay)
-    end
-end
-
 local function OnQuestFinished()
     local questEngine = JustQuest.Core.GetModule("QuestEngine")
-    if questEngine and questEngine.OnQuestFinished then questEngine.OnQuestFinished() end
+    if questEngine then questEngine.OnQuestFinished() end
     local rewardEngine = JustQuest.Core.GetModule("RewardEngine")
-    if rewardEngine and rewardEngine.NoteWindowClosed then rewardEngine.NoteWindowClosed() end
-    PumpQuestCheck()
+    if rewardEngine then rewardEngine.NoteWindowClosed() end
+    local services = JustQuest.Core.GetModule("Services")
+    if services then services.ScheduleContentCheck(JustQuest.Constants.TIMING.QUEST_PUMP_STANDARD, "lifecycle") end
 end
 
 local function OnQuestAccepted(questID)
@@ -166,21 +97,21 @@ local function OnQuestAccepted(questID)
     -- accepting resets the gossip chain's loop guard, not a bonus objective picked up on the way.
     -- The state is left alone: OnQuestDetail ended the step when it accepted, so any step
     -- running now is the next quest's, and ending that one picked the quest twice.
-    local ours = questEngine and questEngine.IsAcceptingQuest and questEngine.IsAcceptingQuest(questID)
-    if questEngine and questEngine.OnQuestAcceptedSuccess then
+    local ours = questEngine and questEngine.IsAcceptingQuest(questID)
+    if questEngine then
         questEngine.OnQuestAcceptedSuccess(questID)
     end
     
     if ours then
         -- Reset gossip chain depth so the next gossip pass starts fresh
         local gossipEngine = JustQuest.Core.GetModule("GossipEngine")
-        if gossipEngine and gossipEngine.ResetChainState then
+        if gossipEngine then
             gossipEngine.ResetChainState()
         end
     end
 
     -- Chain summary: a quest was accepted (no-op unless the option is on).
-    if services and services.NoteAutomation then
+    if services then
         services.NoteAutomation("accepted")
     end
 
@@ -200,20 +131,19 @@ local function OnQuestAccepted(questID)
     -- also fires for area/bonus/world quests picked up just by walking in; stamping those
     -- made the next NPC you talked to hold its gossip (and its empty page) for the
     -- follow-up window, waiting on a quest that was never coming from them.
-    if services and services.DialogClosedFor and services.DialogClosedFor() < 1.0 then
+    if services and services.DialogClosedFor() < 1.0 then
         services.NoteProgress()
-        if questEngine and questEngine.WatchForFollowUp then questEngine.WatchForFollowUp(true) end
+        if questEngine then questEngine.WatchForFollowUp(true) end
     end
-    if services and services.Debug then
+    if services then
         services.Debug("Core", string.format("OnQuestAccepted: updated _lastProcessingTime=%.3f", JustQuest._lastProcessingTime))
     end
 
     -- Schedule content re-check for remaining NPC quests.
     -- GOSSIP_SHOW does not always re-fire after quest accept (e.g. CloseQuest
     -- ends the interaction), so an explicit repump is needed.
-    if services and services.PumpQuestCheck then
-        local delay = services.GetTiming and services.GetTiming("REINTERACT_CHECK_DELAY", 0.15) or 0.15
-        services.PumpQuestCheck("post_quest_accept", delay)
+    if services then
+        services.ScheduleContentCheck(JustQuest.Constants.TIMING.REINTERACT_CHECK_DELAY, "post_quest_accept")
     end
 end
 
@@ -224,7 +154,7 @@ local function OnQuestTurnedIn(questID)
     -- after the window closed, so a quest whose reward window was just up counts either way.
     if services and JustQuest._rewardQuestID == questID and JustQuest._rewardNPC then
         services.NoteProgress(JustQuest._rewardNPC)
-    elseif services and services.DialogClosedFor and services.DialogClosedFor() < 1.0 then
+    elseif services and services.DialogClosedFor() < 1.0 then
         services.NoteProgress()
     end
     -- A quest finishing in the field must not end the step running for another one, nor drop the
@@ -234,17 +164,17 @@ local function OnQuestTurnedIn(questID)
     if JustQuest._rewardQuestID == questID then
         JustQuest._rewardQuestID, JustQuest._rewardNPC = nil, nil
         -- Its "did the turn-in land?" check would otherwise fire under the next quest's step.
-        if services and services.CancelScheduled then services.CancelScheduled("reward_select_fallback") end
+        if services then services.CancelScheduled("reward_select_fallback") end
     end
     local questEngine = JustQuest.Core.GetModule("QuestEngine")
-    if questEngine and questEngine.OnQuestTurnedInSuccess then
+    if questEngine then
         questEngine.OnQuestTurnedInSuccess(questID)
     end
 
     -- Reset reward flag in case a prior crash left it stuck
     local rewardEngine = JustQuest.Core.GetModule("RewardEngine")
-    if rewardEngine and rewardEngine.NoteTurnedIn then rewardEngine.NoteTurnedIn(questID) end
-    if endsStep and rewardEngine and rewardEngine.ResetProcessingFlag then
+    if rewardEngine then rewardEngine.NoteTurnedIn(questID) end
+    if endsStep and rewardEngine then
         rewardEngine.ResetProcessingFlag()
     end
 
@@ -252,12 +182,12 @@ local function OnQuestTurnedIn(questID)
     -- routes each turn-in through gossip navigation doesn't exhaust the chain-depth
     -- cap and stop mid-hub (accept does the same via OnQuestAccepted).
     local gossipEngine = JustQuest.Core.GetModule("GossipEngine")
-    if gossipEngine and gossipEngine.ResetChainState then
+    if gossipEngine then
         gossipEngine.ResetChainState()
     end
 
     -- Chain summary: a quest was turned in (no-op unless the option is on).
-    if services and services.NoteAutomation then
+    if services then
         services.NoteAutomation("turnedIn")
     end
 
@@ -278,28 +208,20 @@ end
 -- calling the same function Blizzard's own skip-confirm calls makes it instant and
 -- seamless (no popup dance needed).
 local function OnCinematicStart(canBeCancelled)
-    local config = JustQuest.Core.GetModule("Config")
-    if not (config and config.Get(nil, "skipCinematics")) then return end
-
     local skippable = canBeCancelled
         or (IsInCinematicScene and IsInCinematicScene() and CanCancelScene and CanCancelScene())
     if skippable and CinematicFrame_CancelCinematic then
         CinematicFrame_CancelCinematic()
     end
-    if _coreServices then
-        _coreServices.Debug("Movie", skippable and "Skipped a cinematic" or "Cinematic left playing: it can't be cancelled")
-    end
+    _coreServices.Debug("Movie", skippable and "Skipped a cinematic" or "Cinematic left playing: it can't be cancelled")
 end
 
 local function OnPlayMovie()
-    local config = JustQuest.Core.GetModule("Config")
-    if not (config and config.Get(nil, "skipCinematics")) then return end
-
     -- FinishMovie() is exactly what the movie's skip-confirm button calls (stop +
     -- hide + report finished). Pre-rendered movies are never vehicle transitions.
     if MovieFrame and MovieFrame.FinishMovie then
         MovieFrame:FinishMovie()
-        if _coreServices then _coreServices.Debug("Movie", "Skipped a movie") end
+        _coreServices.Debug("Movie", "Skipped a movie")
     end
 end
 
@@ -307,26 +229,19 @@ end
 local lastZone = GetRealZoneText()
 
 local function OnStateRecoveryNeeded(reason)
-    
     local services = JustQuest.Core.GetModule("Services")
     local gossipEngine = JustQuest.Core.GetModule("GossipEngine")
     
     if not services then return end
     
-    if services.Debug then
-        services.Debug("Core", "State recovery triggered: " .. reason)
-    end
+    services.Debug("Core", "State recovery triggered: " .. reason)
     
     -- 1. Reset if stuck in non-IDLE state
     local safety = JustQuest.Core.GetModule("SafetyEngine")
     local processingState = safety and safety.GetState() or "IDLE"
-    if processingState and processingState ~= "IDLE" then
-        if safety then
-            safety.SetState("IDLE", "state_recovery_" .. reason)
-        end
-        if services.Debug then
-            services.Debug("Core", "Reset stuck processing state: " .. processingState .. " -> IDLE")
-        end
+    if processingState ~= "IDLE" then
+        safety.SetState("IDLE", "state_recovery_" .. reason)
+        services.Debug("Core", "Reset stuck processing state: " .. processingState .. " -> IDLE")
     end
     
     -- 2. Close desynchronized frames
@@ -337,27 +252,17 @@ local function OnStateRecoveryNeeded(reason)
         GossipFrame:Hide()
     end
     
-    if gossipEngine and gossipEngine.OnGossipClosed then
+    if gossipEngine then
         services.SafeCall(gossipEngine.OnGossipClosed)
     end
     
-    if services.CancelAutomationTimers then
-        services.CancelAutomationTimers()
-    end
+    services.CancelAutomationTimers()
     
-    if services.Debug then
-        services.Debug("Core", "State recovery complete: " .. reason)
-    end
+    services.Debug("Core", "State recovery complete: " .. reason)
     
-    if services.ScheduleOnce then
-        local resumeDelay = services.GetTiming("REINTERACT_CHECK_DELAY", 0.15)
-        services.ScheduleOnce("state_recovery_resume", resumeDelay, function()
-            if services.PumpQuestCheck then
-                local pumpDelay = services.GetTiming("QUEST_PUMP_STANDARD", 0.15)
-                services.PumpQuestCheck("after_state_recovery", pumpDelay)
-            end
-        end)
-    end
+    services.ScheduleOnce("state_recovery_resume", JustQuest.Constants.TIMING.REINTERACT_CHECK_DELAY, function()
+        services.ScheduleContentCheck(JustQuest.Constants.TIMING.QUEST_PUMP_STANDARD, "after_state_recovery")
+    end)
 end
 
 local function OnTeleportation()
@@ -374,35 +279,29 @@ local function OnModifierStateChanged(_, down)
     if down == 0 then
         -- Feeds the "held at the click" grace for a dialog still on its way from the server.
         local services = JustQuest.Core.GetModule("Services")
-        if services and services.NoteModifierReleased then services.NoteModifierReleased() end
+        if services then services.NoteModifierReleased() end
     elseif down == 1 then
         local safety = JustQuest.Core.GetModule("SafetyEngine")
         local services = JustQuest.Core.GetModule("Services")
         
         -- Always restore frames when modifier is pressed.
         -- They may be hidden; player needs to see the UI to interact.
-        if services and services.RestoreAutomationFrames then
-            services.RestoreAutomationFrames()
-        end
+        if services then services.RestoreAutomationFrames() end
         
         -- Manual takeover: cancel all pending automation timers, including ones
         -- that fire BEFORE StartProcessing (IsBusy() would miss those).
-        if services and services.CancelAutomationTimers then
-            services.CancelAutomationTimers()
-        end
+        if services then services.CancelAutomationTimers() end
         
         local rewardEngine = JustQuest.Core.GetModule("RewardEngine")
-        if rewardEngine and rewardEngine.NoteTakenOver then rewardEngine.NoteTakenOver() end
+        if rewardEngine then rewardEngine.NoteTakenOver() end
 
         -- The currency prompt is already the player's own decision, not automation; ending its
         -- wait here (a Shift to link an item, say) made the popup's Turn In silently do nothing.
-        if safety and safety.IsBusy and safety.IsBusy() and not safety.IsWaitingOnPlayer() then
-            if services and services.Debug then
+        if safety and safety.IsBusy() and not safety.IsWaitingOnPlayer() then
+            if services then
                 services.Debug("Core", "Modifier key pressed - cancelling automation immediately")
             end
-            if safety.EndProcessing then
-                safety.EndProcessing("modifier_cancel")
-            end
+            safety.EndProcessing("modifier_cancel")
         end
     end
 end
@@ -410,7 +309,7 @@ end
 local function OnPlayerTargetChanged()
     local gossipEngine = JustQuest.Core.GetModule("GossipEngine")
 
-    if gossipEngine and gossipEngine.OnTargetChanged then
+    if gossipEngine then
         gossipEngine.OnTargetChanged()
     end
 end
@@ -430,32 +329,60 @@ local function OnControlStateEnter(unit)
     local services = JustQuest.Core.GetModule("Services")
     if unit == nil and services and not services.InSpecialControlState() then return end
     if services then
-        if services.CancelAutomationTimers then services.CancelAutomationTimers() end
-        if services.RestoreAutomationFrames then services.RestoreAutomationFrames() end
+        services.CancelAutomationTimers()
+        services.RestoreAutomationFrames()
     end
 
     local safety = JustQuest.Core.GetModule("SafetyEngine")
     if safety then
-        if safety.IsBusy and safety.IsBusy() and safety.EndProcessing then
+        if safety.IsBusy() then
             safety.EndProcessing("control_state_enter")
-        elseif safety.SetState then
+        else
             safety.SetState("IDLE", "control_state_enter")
         end
     end
 end
 
--- Core method dispatch table
-local CORE_METHODS = {
-    PumpQuestCheck = PumpQuestCheck,
-    OnQuestFinished = OnQuestFinished,
-    OnQuestAccepted = OnQuestAccepted,
-    OnQuestTurnedIn = OnQuestTurnedIn,
-    OnCinematicStart = OnCinematicStart,
-    OnPlayMovie = OnPlayMovie,
-    OnTeleportation = OnTeleportation,
-    OnModifierStateChanged = OnModifierStateChanged,
-    OnPlayerTargetChanged = OnPlayerTargetChanged,
-    OnControlStateEnter = OnControlStateEnter,
+-- Event -> Core's own handler, or the module method that takes it. Handlers get the payload only.
+local EVENT_DISPATCH = {
+    -- Quest events -> QuestEngine
+    QUEST_DETAIL = {"QuestEngine", "OnQuestDetail"},
+    QUEST_PROGRESS = {"QuestEngine", "OnQuestProgress"},
+    QUEST_COMPLETE = {"QuestEngine", "OnQuestComplete"},
+    QUEST_AUTOCOMPLETE = {"QuestEngine", "OnQuestAutoComplete"},
+    -- "dispatch": listed for registration only, see DIALOG_OPEN_EVENTS.
+    QUEST_GREETING = "dispatch",
+    QUEST_LOG_UPDATE = {"QuestEngine", "OnQuestLogUpdate"},
+    QUEST_ACCEPT_CONFIRM = {"QuestEngine", "OnQuestAcceptConfirm"},
+    QUEST_ITEM_UPDATE = {"QuestEngine", "OnQuestItemUpdate"},
+    QUEST_DATA_LOAD_RESULT = {"QuestEngine", "OnQuestDataLoadResult"},
+    
+    PLAYER_CHOICE_UPDATE = {"QuestEngine", "OnPlayerChoiceUpdate"},
+    PLAYER_CHOICE_CLOSE = {"QuestEngine", "OnPlayerChoiceClose"},
+    
+    GOSSIP_SHOW = "dispatch",
+    GOSSIP_CLOSED = {"GossipEngine", "OnGossipClosed"},
+    GOSSIP_OPTIONS_REFRESHED = "dispatch",
+    
+    QUEST_TURNED_IN = OnQuestTurnedIn,
+    QUEST_ACCEPTED = OnQuestAccepted,
+    QUEST_FINISHED = OnQuestFinished,
+    
+    -- Target/modifier events for instant state management
+    MODIFIER_STATE_CHANGED = OnModifierStateChanged,
+    PLAYER_TARGET_CHANGED = OnPlayerTargetChanged,
+    
+    -- Zone change recovery for quest-related teleportation
+    PLAYER_ENTERING_WORLD = OnTeleportation,
+    
+    CINEMATIC_START = OnCinematicStart,
+    PLAY_MOVIE = OnPlayMovie,
+
+    -- Vehicle / possess / override-bar control states: stand automation down
+    -- immediately so nothing interacts with the controlling NPC mid-transition.
+    UNIT_ENTERED_VEHICLE = OnControlStateEnter,
+    UPDATE_OVERRIDE_ACTIONBAR = OnControlStateEnter,
+    UPDATE_POSSESS_BAR = OnControlStateEnter,
 }
 
 -- ============================================================
@@ -470,7 +397,13 @@ local QUEST_PAGES = {
     QUEST_COMPLETE = "QuestFrameRewardPanel",
 }
 
-local DIALOG_OPEN_EVENTS ={ GOSSIP_SHOW = true, QUEST_GREETING = true, GOSSIP_OPTIONS_REFRESHED = true }
+-- A dialog opened or changed. Each becomes one merged content pass, with this reason, in which
+-- QuestEngine takes the quests before GossipEngine looks at the options.
+local DIALOG_OPEN_EVENTS = {
+    GOSSIP_SHOW = "coalesced_gossip_show",
+    QUEST_GREETING = "coalesced_quest_greeting",
+    GOSSIP_OPTIONS_REFRESHED = "gossip_options_refreshed",
+}
 
 local function ShouldProcessEvent(event)
     if JustQuest.Constants.BYPASS_SAFETY_EVENTS[event] then
@@ -497,7 +430,7 @@ local function ShouldProcessEvent(event)
         return false
     end
     if UnitIsDeadOrGhost("player") then return false end
-    if services.InSpecialControlState and services.InSpecialControlState() then return false end
+    if services.InSpecialControlState() then return false end
     if not config.Get("quest", "enabled") or not config.Get("gossip", "enabled") then return false end
 
     -- The server (re-)opening a dialog is never dropped here for a TRANSIENT reason (a popup
@@ -513,56 +446,10 @@ local function ShouldProcessEvent(event)
     return true
 end
 
-local function HandleSpecialEvent(event, ...)
-    local services = _coreServices
-    if not services then
-        return true
-    end
-    
-    if event == "GOSSIP_SHOW" then
-        local showDelay = services.GetTiming("GOSSIP_EVENT_DISPATCH", 0.05)
-        services.CoalescedGossipPass("gossip_show", showDelay)
-        return true
-    elseif event == "QUEST_GREETING" then
-        local greetingDelay = services.GetTiming("GOSSIP_EVENT_DISPATCH", 0.05)
-        services.CoalescedGossipPass("quest_greeting", greetingDelay)
-        return true
-    elseif event == "GOSSIP_OPTIONS_REFRESHED" then
-        -- Route through DispatchContent (same as GOSSIP_SHOW) so QuestEngine
-        -- processes available/active quests before GossipEngine selects options.
-        -- Without this, GossipEngine.HandleGossip() runs directly, ignoring
-        -- remaining quests and causing gossip loops.
-        local refreshDelay = services.GetTiming("GOSSIP_EVENT_DISPATCH", 0.05)
-        services.ScheduleContentCheck(refreshDelay, "gossip_options_refreshed")
-        return true
-    end
-    
-    return false
-end
-
 local function DispatchToModule(moduleName, methodName, ...)
-    if moduleName == "Core" then
-        local coreMethod = CORE_METHODS[methodName]
-        if coreMethod then
-            local success, result = pcall(coreMethod, ...)
-            if not success then
-                JustQuest.Core.Debug("Core", "Core method failed: " .. tostring(result))
-            end
-        end
-        return
-    end
-    
     local module = JustQuest.Core.GetModule(moduleName)
     if module and module[methodName] then
-        local services = JustQuest.Core.GetModule("Services")
-        if services and services.SafeCall then
-            services.SafeCall(module[methodName], ...)
-        else
-            local success, result = pcall(module[methodName], ...)
-            if not success then
-                JustQuest.Core.Debug("Core", moduleName .. "." .. methodName .. " failed: " .. tostring(result))
-            end
-        end
+        Run(moduleName .. "." .. methodName, module[methodName], ...)
     end
 end
 
@@ -581,9 +468,7 @@ local function RetryPanel(event, questID)
         local panel = _G[QUEST_PAGES[event]]
         if not (panel and panel:IsShown()) or GetQuestID() ~= questID then return end
         if services.IsPlayerDecisionOpen() then return end
-        -- The player picked a reward by hand meanwhile: the hand-in is theirs.
-        local info = _G.QuestInfoFrame
-        if event == "QUEST_COMPLETE" and info and (info.itemChoice or 0) > 0 then return end
+        if event == "QUEST_COMPLETE" and services.RewardPickedByHand() then return end
         if services.IsBlockedForNow() then return RetryPanel(event, questID) end
         DispatchToModule(EVENT_DISPATCH[event][1], EVENT_DISPATCH[event][2])
     end)
@@ -622,27 +507,20 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
         end
     end
 
-    if HandleSpecialEvent(event, ...) then
+    local reason = DIALOG_OPEN_EVENTS[event]
+    if reason then
+        _coreServices.ScheduleContentCheck(JustQuest.Constants.TIMING.GOSSIP_EVENT_DISPATCH, reason)
         return
     end
-    
-    local dispatchInfo = EVENT_DISPATCH[event]
-    if not dispatchInfo then
-        return
-    end
-    
-    if type(dispatchInfo) == "function" then
-        local success, result = pcall(dispatchInfo, event, ...)
-        if not success then
-            JustQuest.Core.Debug("Core", "Inline handler failed: " .. tostring(result))
-        end
-        return
-    end
-    if type(dispatchInfo) ~= "table" then return end  -- "dispatch": handled above
 
     if QUEST_PAGES[event] then return AnswerPanel(event) end
 
-    DispatchToModule(dispatchInfo[1], dispatchInfo[2], ...)
+    local target = EVENT_DISPATCH[event]
+    if type(target) == "function" then
+        Run(event, target, ...)
+    elseif target then
+        DispatchToModule(target[1], target[2], ...)
+    end
 end)
 
 -- ============================================================
@@ -650,23 +528,17 @@ end)
 -- ============================================================
 
 function JustQuest.Core.RegisterEvents()
-    if next(registeredEvents) then
-        return
-    end
-    
     for event in pairs(EVENT_DISPATCH) do
-        eventFrame:RegisterEvent(event)
-        registeredEvents[event] = true
+        JustQuest.Core.RegisterEvent(eventFrame, event)
     end
 end
 
 function JustQuest.Core.UnregisterEvents()
     eventFrame:UnregisterAllEvents()
-    registeredEvents = {}
     
     for name, moduleData in pairs(modules) do
-        if moduleData.instance and moduleData.instance.OnDisable then
-            pcall(moduleData.instance.OnDisable)
+        if moduleData.instance.OnDisable then
+            Run(name .. ".OnDisable", moduleData.instance.OnDisable)
         end
     end
 end
@@ -686,9 +558,12 @@ function JustQuest.Core.SetupEvents()
         -- the same key, so re-initializing is idempotent. Quest (log-full listener) and
         -- Container (bag events + periodic scan) tear down their own listeners in OnDisable,
         -- so they need the same re-arm or auto-open stays dead after a toggle.
-        for _, name in ipairs({ "SafetyEngine", "QuestEngine", "ContainerEngine" }) do
-            local module = JustQuest.Core.GetModule(name)
-            if module and module.Initialize then pcall(module.Initialize) end
+        -- At login Core.Initialize has just run them itself.
+        if initialized then
+            for _, name in ipairs({ "SafetyEngine", "QuestEngine", "ContainerEngine" }) do
+                local module = JustQuest.Core.GetModule(name)
+                if module and module.Initialize then Run(name .. ".Initialize", module.Initialize) end
+            end
         end
     else
         JustQuest.Core.UnregisterEvents()
@@ -712,29 +587,6 @@ JustQuest.API = {
     end,
 }
 
--- Pre-Services debug fallback
-function JustQuest.Core.Debug(module, msg)
-    local services = JustQuest.Core.GetModule("Services")
-    if services and services.Debug then
-        services.Debug(module, msg)
-        return
-    end
-    
-    -- Fallback before Services loads
-    local config = JustQuest.Core.GetModule("Config")
-    local debugEnabled
-    
-    if config then
-        debugEnabled = config.Get(nil, "debugMode")
-    else
-        debugEnabled = JustQuest._debugMode
-    end
-    
-    if debugEnabled then
-        print("|cff00ccffJQ " .. (module or "Core") .. ":|r " .. tostring(msg))
-    end
-end
-
 -- ============================================================
 -- Initialization
 -- ============================================================
@@ -744,30 +596,22 @@ function JustQuest.Core.Initialize()
         return
     end
     
-    ResolveDependencies()
-    
-    local loadedModules = {}
+    -- Checked before anything runs: without SafetyEngine, say, nothing may start.
     for _, name in ipairs(moduleOrder) do
-        local moduleData = modules[name]
-        if moduleData and moduleData.enabled and moduleData.instance then
-            if moduleData.instance.Initialize then
-                local success, result = pcall(moduleData.instance.Initialize)
-                if success then
-                    moduleData.initialized = true
-                    table.insert(loadedModules, name)
-                else
-                    JustQuest.Core.Debug("Core", "Failed to initialize " .. name .. ": " .. tostring(result))
-                end
-            else
-                moduleData.initialized = true
-                table.insert(loadedModules, name)
+        for _, dep in ipairs(modules[name].dependencies) do
+            if not modules[dep] then
+                error("Missing dependency: " .. dep .. " required by " .. name)
             end
         end
     end
-    
-    if #loadedModules > 0 then
-        JustQuest.Core.SetupEvents()
+
+    -- Registration order is the TOC order, which loads every module after its dependencies.
+    for _, name in ipairs(moduleOrder) do
+        local module = modules[name].instance
+        if module.Initialize then Run(name .. ".Initialize", module.Initialize) end
     end
+
+    JustQuest.Core.SetupEvents()
 
     -- Cache hot module refs now that all modules are initialized
     _coreConfig = modules["Config"] and modules["Config"].instance or nil

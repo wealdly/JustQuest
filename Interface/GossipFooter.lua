@@ -4,8 +4,8 @@
 -- When automation surfaces a menu it just stops, and a surfaced menu looks identical to
 -- automation being broken. This is the smallest thing that says "on purpose, and here's
 -- why". A bare FontString parented to GossipFrame: it shows and hides with the panel,
--- nothing to click, nothing to taint. GossipEngine owns the wording and the lifecycle
--- (cleared on each new menu and on every successful auto-selection).
+-- nothing to click, nothing to taint. GossipEngine clears it when the conversation ends and on
+-- every automatic selection; Services sets it for an empty page.
 
 local ADDON_NAME, JustQuest = ...
 
@@ -13,6 +13,7 @@ local GossipFooter = {}
 
 local text  -- FontString, created on first use (GossipFrame exists at login on retail,
             -- but lazy creation keeps load order irrelevant)
+local failed = false  -- the note could not be drawn; not tried again this session
 
 -- The ScrollBox is NOT flush with the parchment: it runs past the bottom of the paper art
 -- and over the dark backdrop underneath. From GossipFrame.xml, both measured down from the
@@ -56,24 +57,28 @@ local function EnsureText()
     return text
 end
 
-function GossipFooter.SetNote(note)
+local function ShowNote(note)
     local fs = EnsureText()
     if not fs then return end
     fs:SetText(note or "")
     fs:SetShown(note ~= nil and note ~= "")
 end
 
-function GossipFooter.Clear()
+-- Callers are in the middle of gossip bookkeeping, so a note that can't be drawn must not raise.
+function GossipFooter.SetNote(note)
+    if failed then return end
+    local ok, err = pcall(ShowNote, note)
+    if ok then return end
+    failed = true
+    local services = JustQuest.Core.GetModule("Services")
+    if services then services.Debug("GossipFooter", "Note unavailable: " .. tostring(err)) end
+end
+
+function GossipFooter.OnDisable()
     if text then
         text:SetText("")
         text:Hide()
     end
-end
-
-function GossipFooter.Initialize() end
-
-function GossipFooter.OnDisable()
-    GossipFooter.Clear()
 end
 
 JustQuest.Core.RegisterModule("GossipFooter", GossipFooter)

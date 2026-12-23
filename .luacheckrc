@@ -41,7 +41,7 @@ ignore = {
 }
 
 -- WoW API, FrameXML and the optional integrations read only when installed
--- (Questie, QuestieLoader, LibQuestieDB).
+-- (Questie, QuestieLoader, GetLibQuestieDB, LibQuestieDB).
 read_globals = {
   "AcceptQuest",
   "BACKPACK_CONTAINER",
@@ -65,7 +65,6 @@ read_globals = {
   "C_Timer",
   "C_TooltipInfo",
   "C_ToyBox",
-  "C_TradeSkillUI",
   "CanCancelScene",
   "CanDualWield",
   "RED_FONT_COLOR",
@@ -92,7 +91,7 @@ read_globals = {
   "GetInstanceInfo",
   "GetInventoryItemLink",
   "GetItemInfo",
-  "GetMoney",
+  "GetLibQuestieDB",
   "GetNumActiveQuests",
   "GetNumAutoQuestPopUps",
   "GetNumAvailableQuests",

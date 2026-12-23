@@ -71,6 +71,7 @@ local function Context()
     }
     e.LibStub = function()
         return {
+            Embed = function(self, target) for name, fn in pairs(self) do target[name] = fn end end,
             ScheduleTimer = function(_, fn, delay)
                 local timer = { fn = fn, due = c.now + delay }
                 c.timers[#c.timers + 1] = timer
@@ -80,10 +81,11 @@ local function Context()
             ScheduleRepeatingTimer = function() return {} end,
         }
     end
-    local ns = { Core = {}, _stats = {} }
+    local ns = { Core = {} }
     ns.Core.GetModule = function(name) return c.modules[name] end
     ns.Core.ModuleGetter = function(name) return function() return c.modules[name] end end
     ns.Core.RegisterModule = function(name, mod) c.modules[name] = mod end
+    ns.Core.RegisterEvent = function(frame, event) frame:RegisterEvent(event) return true end
     local function Load(path)
         local chunk = assert(loadfile(root .. "\\" .. path))
         setfenv(chunk, e)

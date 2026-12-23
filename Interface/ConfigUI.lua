@@ -17,42 +17,27 @@ local COLORS = JustQuest.Constants.COLORS
 local EM, GOOD, WARN, DANGER, MUTED =
     COLORS.EMPHASIS, COLORS.GOOD, COLORS.WARNING, COLORS.DANGER, COLORS.MUTED
 
--- Cache for UI state
-local uiCache = {
-    registered = false,
-    addedToBlizz = false,
-    blizzFrames = {}
-}
+local Config = JustQuest.Core.GetModule("Config")
 
 -- ============================================================
 -- Helper Functions
 -- ============================================================
 
-local function CreateAccessor(module, key)
-    local config = JustQuest.Core.GetModule("Config")
-    if config and config.CreateAccessor then
-        return config.CreateAccessor(module, key)
-    end
-    
-    -- Fallback accessor
-    return {
-        get = function() 
-            return config and config.Get(module, key) 
-        end,
-        set = function(info, value) 
-            if config then
-                config.Set(module, key, value) 
-            end
-        end
-    }
+-- Makes an option read and write one saved setting. Returns the option.
+local function Bind(module, key, option)
+    option.get = function() return Config.Get(module, key) end
+    option.set = function(_, value) Config.Set(module, key, value) end
+    return option
+end
+
+-- A `disabled` or `hidden` rule: true while the saved toggle is off.
+local function Off(module, key)
+    return function() return not Config.Get(module, key) end
 end
 
 -- The master switch gates every engine (and the cinematic skip), so the landing-page switches
 -- under it are greyed out while it is off instead of looking live.
-local function addonOff()
-    local c = JustQuest.Core.GetModule("Config")
-    return not (c and c.Get(nil, "enabled"))
-end
+local addonOff = Off(nil, "enabled")
 
 -- Chat line with the JustQuest prefix.
 local function Info(msg)
@@ -70,7 +55,8 @@ local function CreateLandingOptions()
         and C_AddOns.GetAddOnMetadata(ADDON_NAME, "Version")
     return {
         type = "group",
-        name = "JustQuest",
+        name = "General",
+        order = 0,
         args = {
             offNotice = {
                 type = "description",
@@ -101,7 +87,7 @@ local function CreateLandingOptions()
                 -- with the master switch, which opts back out so it can turn JustQuest on again.
                 disabled = addonOff,
                 args = {
-                    enabled = {
+                    enabled = Bind(nil, "enabled", {
                         type = "toggle",
                         name = "Enable JustQuest",
                         desc = "Turns all JustQuest automation on or off. "
@@ -109,9 +95,7 @@ local function CreateLandingOptions()
                         width = "full",
                         order = 1,
                         disabled = false,
-                        get = CreateAccessor(nil, "enabled").get,
-                        set = CreateAccessor(nil, "enabled").set,
-                    },
+                    }),
                     automationToggle = {
                         type = "toggle",
                         name = "Quest & NPC Automation",
@@ -119,18 +103,14 @@ local function CreateLandingOptions()
                         width = "full",
                         order = 2,
                         get = function()
-                            local config = JustQuest.Core.GetModule("Config")
-                            return config and config.Get("quest", "enabled") and config.Get("gossip", "enabled")
+                            return Config.Get("quest", "enabled") and Config.Get("gossip", "enabled")
                         end,
-                        set = function(info, value)
-                            local config = JustQuest.Core.GetModule("Config")
-                            if config then
-                                config.Set("quest", "enabled", value)
-                                config.Set("gossip", "enabled", value)
-                            end
+                        set = function(_, value)
+                            Config.Set("quest", "enabled", value)
+                            Config.Set("gossip", "enabled", value)
                         end,
                     },
-                    skipCinematics = {
+                    skipCinematics = Bind(nil, "skipCinematics", {
                         type = "toggle",
                         name = "Skip Cinematics",
                         desc = "Skips every cinematic and movie as soon as it starts, including story you haven't "
@@ -139,18 +119,14 @@ local function CreateLandingOptions()
                             .. "yourself.",
                         width = "full",
                         order = 4,
-                        get = CreateAccessor(nil, "skipCinematics").get,
-                        set = CreateAccessor(nil, "skipCinematics").set,
-                    },
-                    automationSummary = {
+                    }),
+                    automationSummary = Bind(nil, "automationSummary", {
                         type = "toggle",
                         name = "Summarize in Chat",
                         desc = "Print a concise chat line at the end of each automation chain (e.g. \"accepted 2, turned in 1, opened 1 container\").",
                         width = "full",
                         order = 5,
-                        get = CreateAccessor(nil, "automationSummary").get,
-                        set = CreateAccessor(nil, "automationSummary").set,
-                    },
+                    }),
                 }
             },
             -- The one switch for each other page's automation, so with Show Advanced Settings
@@ -161,7 +137,7 @@ local function CreateLandingOptions()
                 inline = true,
                 order = 2.5,
                 args = {
-                    autoReward = {
+                    autoReward = Bind("quest", "autoReward", {
                         type = "toggle",
                         name = "Auto-Select Rewards",
                         desc = "On: when a quest offers a choice of reward, JustQuest picks the best gear "
@@ -173,9 +149,7 @@ local function CreateLandingOptions()
                             .. "in automatically.",
                         width = "full",
                         order = 1,
-                        get = CreateAccessor("quest", "autoReward").get,
-                        set = CreateAccessor("quest", "autoReward").set,
-                    },
+                    }),
                     gearScoring = {
                         type = "description",
                         -- Which scorer ranks gear rewards: JustGear when it is loaded, else what this
@@ -183,7 +157,8 @@ local function CreateLandingOptions()
                         -- On Retail JustGear scores with its own weights or the Pawn scale the player
                         -- chose; RewardEngine falls back to item level when it has no opinion.
                         name = function()
-                            if rawget(_G, "JustGear") then
+                            local rewardEngine = JustQuest.Core.GetModule("RewardEngine")
+                            if rewardEngine and rewardEngine.GearComparer() then
                                 if JustQuest.Constants.IS_FOREVER then
                                     return MUTED .. "Gear rewards are compared by JustGear.|r"
                                 end
@@ -199,12 +174,9 @@ local function CreateLandingOptions()
                         end,
                         order = 2,
                         fontSize = "small",
-                        hidden = function()
-                            local config = JustQuest.Core.GetModule("Config")
-                            return not (config and config.Get("quest", "autoReward"))
-                        end,
+                        hidden = Off("quest", "autoReward"),
                     },
-                    aggressive = {
+                    aggressive = Bind("gossip", "aggressive", {
                         type = "toggle",
                         name = "Aggressive Gossip",
                         desc = "Clicks through NPC chat to reach quests. It uses a vendor, trainer or flight master first, "
@@ -217,25 +189,15 @@ local function CreateLandingOptions()
                                "Off by default: only quest-indicated dialog and single Blizzard-service steps are automated; other menus are left for you.",
                         width = "full",
                         order = 3,
-                        get = function()
-                            local config = JustQuest.Core.GetModule("Config")
-                            return config ~= nil and config.Get("gossip", "aggressive") == true
-                        end,
-                        set = function(info, value)
-                            local config = JustQuest.Core.GetModule("Config")
-                            if config then config.Set("gossip", "aggressive", value) end
-                        end,
-                    },
-                    autoOpenContainers = {
+                    }),
+                    autoOpenContainers = Bind("containers", "enabled", {
                         type = "toggle",
                         name = "Auto-Open Containers",
                         desc = "Auto-open containers allowed by What to Open and your lists (under Show Advanced Settings).",
                         width = "full",
                         order = 4,
-                        get = CreateAccessor("containers", "enabled").get,
-                        set = CreateAccessor("containers", "enabled").set,
-                    },
-                    autoAcceptPower = {
+                    }),
+                    autoAcceptPower = Bind("delve", "autoAcceptPower", {
                         type = "toggle",
                         name = "Auto-Take Delve Powers",
                         desc = "Take the delve power automatically instead of being asked for a click you were always going to make.",
@@ -243,9 +205,7 @@ local function CreateLandingOptions()
                         order = 5,
                         -- (delves are absent from WoW Forever)
                         hidden = JustQuest.Constants.IS_FOREVER,
-                        get = CreateAccessor("delve", "autoAcceptPower").get,
-                        set = CreateAccessor("delve", "autoAcceptPower").set,
-                    },
+                    }),
                 },
             },
             versionText = version and {
@@ -256,22 +216,6 @@ local function CreateLandingOptions()
             } or nil,
         }
     }
-end
-
--- Grey out the delve widgets that hang off a toggle that's currently off.
-local function delveNoPower()
-    local c = JustQuest.Core.GetModule("Config")
-    return not (c and c.Get("delve", "autoAcceptPower"))
-end
-
-local function torghastNoPower()
-    local c = JustQuest.Core.GetModule("Config")
-    return not (c and c.Get("torghast", "autoSelectPower"))
-end
-
-local function delveNoTier()
-    local c = JustQuest.Core.GetModule("Config")
-    return not (c and c.Get("delve", "autoTier"))
 end
 
 -- Instance-content automation. Delves and Torghast sit together because they are the same
@@ -301,15 +245,13 @@ local function CreateInstanceOptions()
                 inline = true,
                 order = 1.5,
                 args = {
-                    resetInstanceOnExit = {
+                    resetInstanceOnExit = Bind("lfgQuickExit", "resetInstanceOnExit", {
                         type = "toggle",
                         name = "Reset Instance on Exit",
                         desc = "When using Quick Exit, automatically reset instances after you leave.\n\nFor 60-second ejection exits, reset waits until you are actually out.",
                         width = "full",
                         order = 1,
-                        get = CreateAccessor("lfgQuickExit", "resetInstanceOnExit").get,
-                        set = CreateAccessor("lfgQuickExit", "resetInstanceOnExit").set,
-                    },
+                    }),
                 },
             },
 
@@ -332,16 +274,14 @@ local function CreateInstanceOptions()
                         inline = true,
                         order = 2,
                         args = {
-                            hidePowerFrame = {
+                            hidePowerFrame = Bind("delve", "hidePowerFrame", {
                                 type = "toggle",
                                 name = "Hide The Power Pop-Up",
                                 desc = "Hide the power window while it's being taken for you. It comes back on its own whenever the choice returns to you.",
                                 width = "full",
                                 order = 2,
-                                disabled = delveNoPower,
-                                get = CreateAccessor("delve", "hidePowerFrame").get,
-                                set = CreateAccessor("delve", "hidePowerFrame").set,
-                            },
+                                disabled = Off("delve", "autoAcceptPower"),
+                            }),
                         },
                     },
 
@@ -351,25 +291,21 @@ local function CreateInstanceOptions()
                         inline = true,
                         order = 3,
                         args = {
-                            autoTier = {
+                            autoTier = Bind("delve", "autoTier", {
                                 type = "toggle",
                                 name = "Auto-Select Tier",
                                 desc = "Pick your usual tier for you when the delve picker opens. Nothing is entered - you still press the button.",
                                 width = "full",
                                 order = 1,
-                                get = CreateAccessor("delve", "autoTier").get,
-                                set = CreateAccessor("delve", "autoTier").set,
-                            },
-                            preferredTier = {
+                            }),
+                            preferredTier = Bind("delve", "preferredTier", {
                                 type = "range",
                                 name = "Tier",
                                 desc = "Which tier to select. Skipped if you can't queue for it yet.",
                                 min = 1, max = 11, step = 1,
                                 order = 2,
-                                disabled = delveNoTier,
-                                get = CreateAccessor("delve", "preferredTier").get,
-                                set = CreateAccessor("delve", "preferredTier").set,
-                            },
+                                disabled = Off("delve", "autoTier"),
+                            }),
                         },
                     },
                 },
@@ -394,50 +330,42 @@ local function CreateInstanceOptions()
                         inline = true,
                         order = 2,
                         args = {
-                            autoSelectPower = {
+                            autoSelectPower = Bind("torghast", "autoSelectPower", {
                                 type = "toggle",
                                 name = "Auto-Select Powers",
                                 desc = "Score the powers on offer and take the best one.\n\n" ..
                                        "Powers known to strand or kill you - movement restrictions, health drains - are never taken, whatever else is on offer.",
                                 width = "full",
                                 order = 1,
-                                get = CreateAccessor("torghast", "autoSelectPower").get,
-                                set = CreateAccessor("torghast", "autoSelectPower").set,
-                            },
-                            hidePowerFrame = {
+                            }),
+                            hidePowerFrame = Bind("torghast", "hidePowerFrame", {
                                 type = "toggle",
                                 name = "Hide The Power Pop-Up",
                                 desc = "Hide the power window while it's being answered for you. It comes back on its own whenever the choice returns to you.",
                                 width = "full",
                                 order = 2,
-                                disabled = torghastNoPower,
-                                get = CreateAccessor("torghast", "hidePowerFrame").get,
-                                set = CreateAccessor("torghast", "hidePowerFrame").set,
-                            },
-                            mode = {
+                                disabled = Off("torghast", "autoSelectPower"),
+                            }),
+                            mode = Bind("torghast", "mode", {
                                 type = "select",
                                 name = "Pick For",
                                 desc = "Which powers count as good.\n\n" ..
                                        EM .. "Clearing|r favours damage and staying alive.\n" ..
                                        EM .. "Farming|r favours movement speed and Phantasma, for fast repeat runs.",
                                 order = 3,
-                                disabled = torghastNoPower,
+                                disabled = Off("torghast", "autoSelectPower"),
                                 values = { normal = "Clearing", farming = "Farming" },
                                 sorting = { "normal", "farming" },
-                                get = CreateAccessor("torghast", "mode").get,
-                                set = CreateAccessor("torghast", "mode").set,
-                            },
-                            autoReroll = {
+                            }),
+                            autoReroll = Bind("torghast", "autoReroll", {
                                 type = "toggle",
                                 name = "Reroll A Bad Offering",
                                 desc = "Spend one of your rerolls when nothing on offer is worth taking.\n\n" ..
                                        WARN .. "Rerolls are limited. Left off, a bad offering is handed back to you instead.|r",
                                 width = "full",
                                 order = 4,
-                                disabled = torghastNoPower,
-                                get = CreateAccessor("torghast", "autoReroll").get,
-                                set = CreateAccessor("torghast", "autoReroll").set,
-                            },
+                                disabled = Off("torghast", "autoSelectPower"),
+                            }),
                         },
                     },
 
@@ -447,16 +375,14 @@ local function CreateInstanceOptions()
                         inline = true,
                         order = 3,
                         args = {
-                            autoClimb = {
+                            autoClimb = Bind("torghast", "autoClimb", {
                                 type = "toggle",
                                 name = "Pick The Highest Layer",
                                 desc = "At the wayfinder, select the highest layer you've unlocked and press Climb.\n\n" ..
                                        "If you're not the group leader, or the portal isn't ready yet, the button is left for you.",
                                 width = "full",
                                 order = 1,
-                                get = CreateAccessor("torghast", "autoClimb").get,
-                                set = CreateAccessor("torghast", "autoClimb").set,
-                            },
+                            }),
                             -- NOTE: there is deliberately no "accept the prompt" toggle. The
                             -- ready prompt runs AcceptProposal(), a protected function - an
                             -- addon clicking it produces "Interface action failed because of an
@@ -490,51 +416,41 @@ local function CreateQuestOptions()
                 inline = true,
                 order = 2,
                 args = {
-                    acceptPvP = {
+                    acceptPvP = Bind("quest", "acceptPvP", {
                         type = "toggle",
                         name = "Accept PvP Quests",
                         desc = "Accept PvP and War Mode quests.\n\n" .. WARN .. "May flag you for PvP.|r",
                         width = "full",
                         order = 1,
-                        get = CreateAccessor("quest", "acceptPvP").get,
-                        set = CreateAccessor("quest", "acceptPvP").set,
-                    },
-                    acceptRepeatable = {
+                    }),
+                    acceptRepeatable = Bind("quest", "acceptRepeatable", {
                         type = "toggle",
                         name = "Accept Repeatable Quests",
                         desc = "Accept repeatable quests (daily/weekly/world).",
                         width = "full",
                         order = 2,
-                        get = CreateAccessor("quest", "acceptRepeatable").get,
-                        set = CreateAccessor("quest", "acceptRepeatable").set,
-                    },
-                    acceptTrade = {
+                    }),
+                    acceptTrade = Bind("quest", "acceptTrade", {
                         type = "toggle",
                         name = "Accept Trade Skill Quests", 
                         desc = "Accept profession/trade skill quests.",
                         width = "full",
                         order = 3,
-                        get = CreateAccessor("quest", "acceptTrade").get,
-                        set = CreateAccessor("quest", "acceptTrade").set,
-                    },
-                    acceptTrivial = {
+                    }),
+                    acceptTrivial = Bind("quest", "acceptTrivial", {
                         type = "toggle",
                         name = "Accept Trivial Quests",
                         desc = "Accept low-level (gray) quests.",
                         width = "full",
                         order = 4,
-                        get = CreateAccessor("quest", "acceptTrivial").get,
-                        set = CreateAccessor("quest", "acceptTrivial").set,
-                    },
-                    acceptAccountCompleted = {
+                    }),
+                    acceptAccountCompleted = Bind("quest", "acceptAccountCompleted", {
                         type = "toggle",
                         name = "Accept Account-Wide Completed",
                         desc = "Accept quests already completed account-wide (Warband).",
                         width = "full",
                         order = 5,
-                        get = CreateAccessor("quest", "acceptAccountCompleted").get,
-                        set = CreateAccessor("quest", "acceptAccountCompleted").set,
-                    },
+                    }),
                 }
             },
             questStarters = {
@@ -546,7 +462,7 @@ local function CreateQuestOptions()
                     -- One switch for every quest that starts without a quest giver: QuestEngine
                     -- (item and area quests), ContainerEngine (bag starters) and DelveEngine
                     -- (one-option story choices).
-                    acceptQuestItems = {
+                    acceptQuestItems = Bind("quest", "acceptQuestItems", {
                         type = "toggle",
                         name = "Quests from Items, Areas and Story Choices",
                         desc = "Accept quests started by an item or by walking into an area, use items in "
@@ -556,19 +472,15 @@ local function CreateQuestOptions()
                             .. "windows with more than one option are always left for you.",
                         width = "full",
                         order = 1,
-                        get = CreateAccessor("quest", "acceptQuestItems").get,
-                        set = CreateAccessor("quest", "acceptQuestItems").set,
-                    },
-                    followUpCue = {
+                    }),
+                    followUpCue = Bind("quest", "followUpCue", {
                         type = "toggle",
                         name = "Next-Quest Hint",
                         desc = "When a turn-in or accept unlocks another quest just after the quest giver's window has closed, "
                             .. "show a short hint to talk to them again.",
                         width = "full",
                         order = 2,
-                        get = CreateAccessor("quest", "followUpCue").get,
-                        set = CreateAccessor("quest", "followUpCue").set,
-                    },
+                    }),
                 }
             },
             party = {
@@ -577,7 +489,7 @@ local function CreateQuestOptions()
                 inline = true,
                 order = 4,
                 args = {
-                    acceptEscort = {
+                    acceptEscort = Bind("quest", "acceptEscort", {
                         type = "toggle",
                         name = "Accept Shared Group Quests",
                         desc = "Accept quests other group members share with you, and escort quests they start. "
@@ -585,9 +497,7 @@ local function CreateQuestOptions()
                             .. "The other quest settings and your blocked list still apply.",
                         width = "full",
                         order = 1,
-                        get = CreateAccessor("quest", "acceptEscort").get,
-                        set = CreateAccessor("quest", "acceptEscort").set,
-                    },
+                    }),
                 }
             },
             rewards = {
@@ -596,18 +506,13 @@ local function CreateQuestOptions()
                 inline = true,
                 order = 5,
                 args = {
-                    simpleRewardMode = {
+                    simpleRewardMode = Bind("quest", "simpleRewardMode", {
                         type = "toggle",
                         name = "Simple Reward Mode",
                         desc = "Choose highest vendor value without upgrade ranking. Special-item and uncertain-reward safety checks still apply. On Forever, a small verified list of ordinary consumables may also be compared by vendor value.",
                         order = 2,
-                        get = CreateAccessor("quest", "simpleRewardMode").get,
-                        set = CreateAccessor("quest", "simpleRewardMode").set,
-                        disabled = function()
-                            local config = JustQuest.Core.GetModule("Config")
-                            return not (config and config.Get("quest", "autoReward"))
-                        end,
-                    },
+                        disabled = Off("quest", "autoReward"),
+                    }),
                 }
             },
             blockedQuests = {
@@ -637,13 +542,11 @@ local function CreateQuestOptions()
                                 Info(DANGER .. "Not a quest ID - type just the number.|r")
                                 return
                             end
-                            local config = JustQuest.Core.GetModule("Config")
-                            if not (config and config.AddQuestBlacklist) then return end
-                            if config.GetQuestBlacklist()[questID] then
+                            if Config.GetQuestBlacklist()[questID] then
                                 Info("Quest " .. questID .. " is already blocked.")
                                 return
                             end
-                            config.AddQuestBlacklist(questID)
+                            Config.AddQuestBlacklist(questID)
                             if ACR then ACR:NotifyChange("JustQuest") end
                         end,
                     },
@@ -653,8 +556,7 @@ local function CreateQuestOptions()
                         desc = "Remove a quest from the blocked list.",
                         values = function()
                             local values = {}
-                            local config = JustQuest.Core.GetModule("Config")
-                            local blocked = config and config.GetQuestBlacklist() or {}
+                            local blocked = Config.GetQuestBlacklist()
                             for questID, _ in pairs(blocked) do
                                 local questTitle = C_QuestLog and C_QuestLog.GetTitleForQuestID(questID) or "Unknown"
                                 values[questID] = string.format("%s (ID: %d)", questTitle, questID)
@@ -665,11 +567,8 @@ local function CreateQuestOptions()
                         get = function() return nil end,
                         set = function(info, value)
                             if value then
-                                local config = JustQuest.Core.GetModule("Config")
-                                if config and config.RemoveQuestBlacklist then
-                                    config.RemoveQuestBlacklist(value)
-                                    if ACR then ACR:NotifyChange("JustQuest") end
-                                end
+                                Config.RemoveQuestBlacklist(value)
+                                if ACR then ACR:NotifyChange("JustQuest") end
                             end
                         end,
                     },
@@ -677,8 +576,7 @@ local function CreateQuestOptions()
                         type = "description",
                         order = 4,
                         name = function()
-                            local config = JustQuest.Core.GetModule("Config")
-                            local blocked = config and config.GetQuestBlacklist() or {}
+                            local blocked = Config.GetQuestBlacklist()
                             local count = 0
                             for _ in pairs(blocked) do count = count + 1 end
                             
@@ -716,8 +614,7 @@ local function CreateQuestOptions()
                         desc = "Remove a quest from the currency spending whitelist.",
                         values = function()
                             local values = {}
-                            local config = JustQuest.Core.GetModule("Config")
-                            local whitelist = config and config.GetCurrencyQuestWhitelist and config.GetCurrencyQuestWhitelist() or {}
+                            local whitelist = Config.GetCurrencyQuestWhitelist()
                             for questID, entry in pairs(whitelist) do
                                 local title = (type(entry) == "table" and entry.title) or
                                               (C_QuestLog and C_QuestLog.GetTitleForQuestID(questID)) or
@@ -730,11 +627,8 @@ local function CreateQuestOptions()
                         get = function() return nil end,
                         set = function(info, value)
                             if value then
-                                local config = JustQuest.Core.GetModule("Config")
-                                if config and config.RemoveCurrencyQuestWhitelist then
-                                    config.RemoveCurrencyQuestWhitelist(value)
-                                    if ACR then ACR:NotifyChange("JustQuest") end
-                                end
+                                Config.RemoveCurrencyQuestWhitelist(value)
+                                if ACR then ACR:NotifyChange("JustQuest") end
                             end
                         end,
                     },
@@ -742,8 +636,7 @@ local function CreateQuestOptions()
                         type = "description",
                         order = 3,
                         name = function()
-                            local config = JustQuest.Core.GetModule("Config")
-                            local whitelist = config and config.GetCurrencyQuestWhitelist and config.GetCurrencyQuestWhitelist() or {}
+                            local whitelist = Config.GetCurrencyQuestWhitelist()
                             local count = 0
                             for _ in pairs(whitelist) do count = count + 1 end
 
@@ -772,7 +665,97 @@ local function CreateQuestOptions()
     }
 end
 
+-- The add box, remove menu and listing for one list of gossip texts. `list` returns the texts.
+local function TextListArgs(prefix, o)
+    return {
+        [prefix .. "Add"] = {
+            type = "input",
+            name = o.addName,
+            desc = o.addDesc,
+            width = "full",
+            order = 1,
+            get = function() return "" end,
+            set = function(_, value)
+                if value and value:trim() ~= "" then
+                    o.add(value:trim())
+                    if ACR then ACR:NotifyChange("JustQuest") end
+                end
+            end,
+        },
+        [prefix .. "Remove"] = {
+            type = "select",
+            name = o.removeName,
+            desc = o.removeDesc,
+            order = 2,
+            values = function()
+                local values = {}
+                for _, text in ipairs(o.list()) do values[text] = text end
+                return values
+            end,
+            get = function() return nil end,
+            set = function(_, value)
+                if value then
+                    o.remove(value)
+                    if ACR then ACR:NotifyChange("JustQuest") end
+                end
+            end,
+        },
+        [prefix .. "List"] = {
+            type = "description",
+            order = 3,
+            name = function()
+                local list = o.list()
+                if #list == 0 then return MUTED .. o.empty .. "|r" end
+                local s = EM .. o.heading .. "|r\n"
+                for _, text in ipairs(list) do s = s .. "• " .. text .. "\n" end
+                return s
+            end,
+        },
+    }
+end
+
 local function CreateGossipOptions()
+    local whitelistArgs = TextListArgs("wl", {
+        addName = "Add Trusted Text",
+        addDesc = "Text to pick automatically. Any NPC option that contains this text is "
+            .. "chosen, even when nothing else would be, so use a distinctive phrase, not a "
+            .. "single word like 'yes'. Not case-sensitive. Blacklisted options are still "
+            .. "never picked. Tip: Debug Mode prints each option's text.",
+        removeName = "Remove Trusted Text",
+        removeDesc = "Remove an entry from the whitelist.",
+        empty = "Trusted gossip text you add appears here.",
+        heading = "Current whitelist:",
+        list = function() return Config.Get("gossip", "whitelist") or {} end,
+        add = Config.AddGossipWhitelist,
+        remove = Config.RemoveGossipWhitelist,
+    })
+    local blacklistArgs = TextListArgs("bl", {
+        addName = "Add Dangerous Keyword",
+        addDesc = "Text to never pick. Any NPC option that contains this text is skipped, and "
+            .. "JustQuest stops exploring that menu so you can choose yourself. "
+            .. "Not case-sensitive. Examples: 'teleport', 'skip campaign'.",
+        removeName = "Remove Keyword",
+        removeDesc = "Remove an entry from the blacklist.",
+        empty = "Blocked keywords you add appear here.",
+        heading = "Current blacklist:",
+        list = Config.GetGossipBlacklist,
+        add = Config.AddGossipBlacklist,
+        remove = Config.RemoveGossipBlacklist,
+    })
+    blacklistArgs.blDefaults = {
+        type = "execute",
+        name = "Reset Blacklist to Safe Defaults",
+        desc = "Replaces the list with JustQuest's built-in keywords (teleports and portals, "
+            .. "time travel, story skips, and similar). Keywords you added are removed.",
+        confirm = true,
+        confirmText = "Replace your blocked keywords with JustQuest's built-in list? "
+            .. "Keywords you added will be removed.",
+        order = 4,
+        func = function()
+            Config.ResetGossipBlacklist()
+            if ACR then ACR:NotifyChange("JustQuest") end
+        end,
+    }
     return {
         type = "group",
         name = "NPCs",
@@ -808,164 +791,19 @@ local function CreateGossipOptions()
                     },
 
                     wlGroup = {
-                        type = "group", 
-                        name = "Trusted Options (Whitelist)", 
-                        inline = true, 
+                        type = "group",
+                        name = "Trusted Options (Whitelist)",
+                        inline = true,
                         order = 2,
-                        args = {
-                            wlAdd = {
-                                type = "input", 
-                                name = "Add Trusted Text",
-                                desc = "Text to pick automatically. Any NPC option that contains this text is "
-                                    .. "chosen, even when nothing else would be, so use a distinctive phrase, not a "
-                                    .. "single word like 'yes'. Not case-sensitive. Blacklisted options are still "
-                                    .. "never picked. Tip: Debug Mode prints each option's text.",
-                                width = "full", 
-                                order = 1,
-                                get = function() return "" end,
-                                set = function(info, value)
-                                    if value and value:trim() ~= "" then
-                                        local config = JustQuest.Core.GetModule("Config")
-                                        if config and config.AddGossipWhitelist then
-                                            config.AddGossipWhitelist(value:trim())
-                                            if ACR then ACR:NotifyChange("JustQuest") end
-                                        end
-                                    end
-                                end,
-                            },
-                            
-                            wlRemove = {
-                                type = "select", 
-                                name = "Remove Trusted Text",
-                                desc = "Remove an entry from the whitelist.",
-                                values = function()
-                                    local values = {}
-                                    local config = JustQuest.Core.GetModule("Config")
-                                    local wl = config and config.Get("gossip", "whitelist") or {}
-                                    for i = 1, #wl do
-                                        values[wl[i]] = wl[i]
-                                    end
-                                    return values
-                                end,
-                                order = 2,
-                                get = function() return nil end,
-                                set = function(info, value)
-                                    if value then
-                                        local config = JustQuest.Core.GetModule("Config")
-                                        if config and config.RemoveGossipWhitelist then
-                                            config.RemoveGossipWhitelist(value)
-                                            if ACR then ACR:NotifyChange("JustQuest") end
-                                        end
-                                    end
-                                end,
-                            },
-                            
-                            wlList = {
-                                type = "description", 
-                                order = 3,
-                                name = function()
-                                    local config = JustQuest.Core.GetModule("Config")
-                                    local wl = config and config.Get("gossip", "whitelist") or {}
-                                    if #wl == 0 then
-                                        return MUTED .. "Trusted gossip text you add appears here.|r"
-                                    end
-                                    local s = EM .. "Current whitelist:|r\n"
-                                    for i = 1, #wl do 
-                                        s = s .. "• " .. wl[i] .. "\n" 
-                                    end
-                                    return s
-                                end,
-                            },
-                        },
+                        args = whitelistArgs,
                     },
 
                     blGroup = {
-                        type = "group", 
-                        name = "Dangerous Keywords (Blacklist)", 
-                        inline = true, 
+                        type = "group",
+                        name = "Dangerous Keywords (Blacklist)",
+                        inline = true,
                         order = 3,
-                        args = {
-                            blAdd = {
-                                type = "input", 
-                                name = "Add Dangerous Keyword",
-                                desc = "Text to never pick. Any NPC option that contains this text is skipped, and "
-                                    .. "JustQuest stops exploring that menu so you can choose yourself. "
-                                    .. "Not case-sensitive. Examples: 'teleport', 'skip campaign'.",
-                                width = "full", 
-                                order = 1,
-                                get = function() return "" end,
-                                set = function(info, value)
-                                    if value and value:trim() ~= "" then
-                                        local config = JustQuest.Core.GetModule("Config")
-                                        if config and config.AddGossipBlacklist then
-                                            config.AddGossipBlacklist(value:trim())
-                                            if ACR then ACR:NotifyChange("JustQuest") end
-                                        end
-                                    end
-                                end,
-                            },
-                            
-                            blRemove = {
-                                type = "select", 
-                                name = "Remove Keyword",
-                                desc = "Remove an entry from the blacklist.",
-                                values = function()
-                                    local values = {}
-                                    local config = JustQuest.Core.GetModule("Config")
-                                    local bl = config and config.GetGossipBlacklist and config.GetGossipBlacklist() or {}
-                                    for i = 1, #bl do
-                                        values[bl[i]] = bl[i]
-                                    end
-                                    return values
-                                end,
-                                order = 2,
-                                get = function() return nil end,
-                                set = function(info, value)
-                                    if value then
-                                        local config = JustQuest.Core.GetModule("Config")
-                                        if config and config.RemoveGossipBlacklist then
-                                            config.RemoveGossipBlacklist(value)
-                                            if ACR then ACR:NotifyChange("JustQuest") end
-                                        end
-                                    end
-                                end,
-                            },
-                            
-                            blList = {
-                                type = "description", 
-                                order = 3,
-                                name = function()
-                                    local config = JustQuest.Core.GetModule("Config")
-                                    local bl = config and config.GetGossipBlacklist and config.GetGossipBlacklist() or {}
-                                    if #bl == 0 then
-                                        return MUTED .. "Blocked keywords you add appear here.|r"
-                                    end
-                                    local s = EM .. "Current blacklist:|r\n"
-                                    for i = 1, #bl do 
-                                        s = s .. "• " .. bl[i] .. "\n" 
-                                    end
-                                    return s
-                                end,
-                            },
-                            
-                            blDefaults = {
-                                type = "execute", 
-                                name = "Reset Blacklist to Safe Defaults",
-                                desc = "Replaces the list with JustQuest's built-in keywords (teleports and portals, "
-                                    .. "time travel, story skips, and similar). Keywords you added are removed.",
-                                confirm = true,
-                                confirmText = "Replace your blocked keywords with JustQuest's built-in list? "
-                                    .. "Keywords you added will be removed.",
-                                order = 4,
-                                func = function()
-                                    local config = JustQuest.Core.GetModule("Config")
-                                    if config and config.ResetGossipBlacklist then
-                                        config.ResetGossipBlacklist()
-                                        if ACR then ACR:NotifyChange("JustQuest") end
-                                    end
-                                end,
-                            },
-                        },
+                        args = blacklistArgs,
                     },
                 },
             },
@@ -973,28 +811,86 @@ local function CreateGossipOptions()
     }
 end
 
-local function containersOff()
-    local c = JustQuest.Core.GetModule("Config")
-    return not (c and c.Get("containers", "enabled"))
-end
+local containersOff = Off("containers", "enabled")
 
 -- Required quest-loot opening needs containers on and Openable containers mode.
 local function questLootOff()
     if containersOff() then return true end
-    return JustQuest.Core.GetModule("Config").Get("containers", "mode") == "list"
+    return Config.Get("containers", "mode") == "list"
 end
 
--- Whether required quest-loot opening can work right now: the same checks ContainerEngine
--- makes before it reads quest data (RefreshRequiredQuestLoot). Shown as a line, never used to
--- grey out the toggle, because Questie only becomes ready a moment after login.
+-- Whether required quest-loot opening can work right now. Shown as a line, never used to grey
+-- out the toggle, because Questie only becomes ready a moment after login.
 local function QuestLootStatus()
-    if not (Questie and Questie.API and QuestieLoader and LibQuestieDB
-            and LibQuestieDB.RequireContract and LibQuestieDB.Item and LibQuestieDB.Item.Get) then
-        return "unavailable"
-    end
-    if not Questie.API.isReady then return "loading" end
-    local ok, supported = pcall(LibQuestieDB.RequireContract, 4)
-    return (ok and supported) and "ready" or "unavailable"
+    local containers = JustQuest.Core.GetModule("ContainerEngine")
+    return containers and containers.QuestLootSource() or "unavailable"
+end
+
+-- One container list's add box, remove menu and listing. `key` is its key in the containers
+-- settings and its name in the text.
+local function ContainerListGroup(o)
+    local function Entries() return Config.Get("containers", o.key) or {} end
+    return {
+        type = "group",
+        name = o.name,
+        inline = true,
+        order = o.order,
+        args = {
+            add = {
+                type = "input",
+                name = "Add Item ID (or Shift-Click item)",
+                desc = "Add an item ID to " .. o.key .. " (or Shift-Click a bag item).",
+                width = "full",
+                order = 1,
+                get = function() return "" end,
+                set = function(_, value)
+                    -- An item link carries the ID; otherwise the text is the ID.
+                    local itemID = tonumber(value:match("item:(%d+)")) or tonumber(value)
+                    if not itemID then
+                        Info(DANGER .. "Invalid input - enter Item ID or Shift-Click a container|r")
+                        return
+                    end
+                    o.add(itemID, C_Item and C_Item.GetItemNameByID(itemID) or nil)
+                    if ACR then ACR:NotifyChange("JustQuest") end
+                end,
+            },
+            remove = {
+                type = "select",
+                name = "Remove Item",
+                desc = "Remove an item from " .. o.key .. ".",
+                order = 2,
+                values = function()
+                    local values = {}
+                    for itemID, itemName in pairs(Entries()) do
+                        local displayName = type(itemName) == "string" and itemName or tostring(itemID)
+                        values[itemID] = string.format("%s (ID: %d)", displayName, itemID)
+                    end
+                    return values
+                end,
+                get = function() return nil end,
+                set = function(_, value)
+                    if value then
+                        o.remove(value)
+                        if ACR then ACR:NotifyChange("JustQuest") end
+                    end
+                end,
+            },
+            list = {
+                type = "description",
+                order = 3,
+                name = function()
+                    local count, lines = 0, ""
+                    for itemID, itemName in pairs(Entries()) do
+                        local displayName = type(itemName) == "string" and itemName or "Unknown"
+                        count = count + 1
+                        lines = lines .. string.format("• %s (ID: %d)\n", displayName, itemID)
+                    end
+                    if count == 0 then return MUTED .. "Containers you " .. o.key .. " appear here.|r" end
+                    return string.format(EM .. "Current %s (%d):|r\n", o.key, count) .. lines
+                end,
+            },
+        },
+    }
 end
 
 local function CreateContainerOptions()
@@ -1020,20 +916,15 @@ local function CreateContainerOptions()
                 -- (on the General tab) is off.
                 disabled = containersOff,
                 args = {
-                    mode = {
+                    mode = Bind("containers", "mode", {
                         type = "select",
                         name = "What to Open",
                         desc = "Your whitelist always opens. Your blacklist always wins over everything.",
                         order = 2,
-                        values = {
-                            list = "My list only",
-                            safe = "Openable containers (clams, chests, coin sacks)",
-                        },
+                        values = Config.CONTAINER_MODES,
                         sorting = { "list", "safe" },
-                        get = CreateAccessor("containers", "mode").get,
-                        set = CreateAccessor("containers", "mode").set,
-                    },
-                    openQuestLoot = {
+                    }),
+                    openQuestLoot = Bind("containers", "openQuestLoot", {
                         type = "toggle",
                         name = "Required Quest-Loot Containers",
                         desc = "Open containers that supply an unfinished objective of an accepted quest, "
@@ -1042,9 +933,7 @@ local function CreateContainerOptions()
                             .. "Applies only in Openable containers mode; your blacklist and lock checks still apply.",
                         order = 3,
                         disabled = questLootOff,
-                        get = CreateAccessor("containers", "openQuestLoot").get,
-                        set = CreateAccessor("containers", "openQuestLoot").set,
-                    },
+                    }),
                     questLootStatus = {
                         type = "description",
                         order = 3.1,
@@ -1061,7 +950,7 @@ local function CreateContainerOptions()
                         end,
                         hidden = function()
                             if questLootOff() then return true end
-                            return not JustQuest.Core.GetModule("Config").Get("containers", "openQuestLoot")
+                            return not Config.Get("containers", "openQuestLoot")
                         end,
                     },
                 }
@@ -1082,177 +971,14 @@ local function CreateContainerOptions()
                         fontSize = "medium",
                     },
                     
-                    wlGroup = {
-                        type = "group",
-                        name = "Whitelist (Auto-Opens)",
-                        inline = true,
-                        order = 2,
-                        args = {
-                            wlAdd = {
-                                type = "input",
-                                name = "Add Item ID (or Shift-Click item)",
-                                desc = "Add an item ID to whitelist (or Shift-Click a bag item).",
-                                width = "full",
-                                order = 1,
-                                get = function() return "" end,
-                                set = function(info, value)
-                                    -- Try to extract item ID from item link first (format: |cffffffff|Hitem:12345:...|h[Name]|h|r)
-                                    local itemID = tonumber(value:match("item:(%d+)"))
-
-                                    -- If not a link, try to parse as direct number
-                                    if not itemID then
-                                        itemID = tonumber(value)
-                                    end
-
-                                    if itemID then
-                                        local config = JustQuest.Core.GetModule("Config")
-                                        if config and config.AddContainerWhitelist then
-                                            local itemName = C_Item and C_Item.GetItemNameByID(itemID) or nil
-                                            config.AddContainerWhitelist(itemID, itemName)
-                                            if ACR then ACR:NotifyChange("JustQuest") end
-                                        end
-                                    else
-                                        print("|cff00ccffJustQuest:|r " .. DANGER .. "Invalid input - enter Item ID or Shift-Click a container|r")
-                                    end
-                                end,
-                            },
-                            
-                            wlRemove = {
-                                type = "select",
-                                name = "Remove Item",
-                                desc = "Remove an item from whitelist.",
-                                order = 2,
-                                values = function()
-                                    local values = {}
-                                    local config = JustQuest.Core.GetModule("Config")
-                                    local wl = config and config.Get("containers", "whitelist") or {}
-                                    for itemID, itemName in pairs(wl) do
-                                        local displayName = type(itemName) == "string" and itemName or tostring(itemID)
-                                        values[itemID] = string.format("%s (ID: %d)", displayName, itemID)
-                                    end
-                                    return values
-                                end,
-                                get = function() return nil end,
-                                set = function(info, value)
-                                    if value then
-                                        local config = JustQuest.Core.GetModule("Config")
-                                        if config and config.RemoveContainerWhitelist then
-                                            config.RemoveContainerWhitelist(value)
-                                            if ACR then ACR:NotifyChange("JustQuest") end
-                                        end
-                                    end
-                                end,
-                            },
-                            
-                            wlList = {
-                                type = "description",
-                                order = 3,
-                                name = function()
-                                    local config = JustQuest.Core.GetModule("Config")
-                                    local wl = config and config.Get("containers", "whitelist") or {}
-                                    local count = 0
-                                    for _ in pairs(wl) do count = count + 1 end
-                                    
-                                    if count == 0 then
-                                        return MUTED .. "Containers you whitelist appear here.|r"
-                                    end
-
-                                    local s = string.format(EM .. "Current whitelist (%d):|r\n", count)
-                                    for itemID, itemName in pairs(wl) do
-                                        local displayName = type(itemName) == "string" and itemName or "Unknown"
-                                        s = s .. string.format("• %s (ID: %d)\n", displayName, itemID)
-                                    end
-                                    return s
-                                end,
-                            },
-                        },
-                    },
-                    
-                    blGroup = {
-                        type = "group",
-                        name = "Blacklist (Never Opens)",
-                        inline = true,
-                        order = 3,
-                        args = {
-                            blAdd = {
-                                type = "input",
-                                name = "Add Item ID (or Shift-Click item)",
-                                desc = "Add an item ID to blacklist (or Shift-Click a bag item).",
-                                width = "full",
-                                order = 1,
-                                get = function() return "" end,
-                                set = function(info, value)
-                                    -- Try to extract item ID from item link first (format: |cffffffff|Hitem:12345:...|h[Name]|h|r)
-                                    local itemID = tonumber(value:match("item:(%d+)"))
-                                    
-                                    -- If not a link, try to parse as direct number
-                                    if not itemID then
-                                        itemID = tonumber(value)
-                                    end
-                                    
-                                    if itemID then
-                                        local config = JustQuest.Core.GetModule("Config")
-                                        if config and config.AddContainerBlacklist then
-                                            local itemName = C_Item and C_Item.GetItemNameByID(itemID) or nil
-                                            config.AddContainerBlacklist(itemID, itemName)
-                                            if ACR then ACR:NotifyChange("JustQuest") end
-                                        end
-                                    else
-                                        print("|cff00ccffJustQuest:|r " .. DANGER .. "Invalid input - enter Item ID or Shift-Click a container|r")
-                                    end
-                                end,
-                            },
-                            
-                            blRemove = {
-                                type = "select",
-                                name = "Remove Item",
-                                desc = "Remove an item from blacklist.",
-                                order = 2,
-                                values = function()
-                                    local values = {}
-                                    local config = JustQuest.Core.GetModule("Config")
-                                    local bl = config and config.Get("containers", "blacklist") or {}
-                                    for itemID, itemName in pairs(bl) do
-                                        local displayName = type(itemName) == "string" and itemName or tostring(itemID)
-                                        values[itemID] = string.format("%s (ID: %d)", displayName, itemID)
-                                    end
-                                    return values
-                                end,
-                                get = function() return nil end,
-                                set = function(info, value)
-                                    if value then
-                                        local config = JustQuest.Core.GetModule("Config")
-                                        if config and config.RemoveContainerBlacklist then
-                                            config.RemoveContainerBlacklist(value)
-                                            if ACR then ACR:NotifyChange("JustQuest") end
-                                        end
-                                    end
-                                end,
-                            },
-                            
-                            blList = {
-                                type = "description",
-                                order = 3,
-                                name = function()
-                                    local config = JustQuest.Core.GetModule("Config")
-                                    local bl = config and config.Get("containers", "blacklist") or {}
-                                    local count = 0
-                                    for _ in pairs(bl) do count = count + 1 end
-                                    
-                                    if count == 0 then
-                                        return MUTED .. "Containers you blacklist appear here.|r"
-                                    end
-
-                                    local s = string.format(EM .. "Current blacklist (%d):|r\n", count)
-                                    for itemID, itemName in pairs(bl) do
-                                        local displayName = type(itemName) == "string" and itemName or "Unknown"
-                                        s = s .. string.format("• %s (ID: %d)\n", displayName, itemID)
-                                    end
-                                    return s
-                                end,
-                            },
-                        },
-                    },
+                    wlGroup = ContainerListGroup({
+                        key = "whitelist", name = "Whitelist (Auto-Opens)", order = 2,
+                        add = Config.AddContainerWhitelist, remove = Config.RemoveContainerWhitelist,
+                    }),
+                    blGroup = ContainerListGroup({
+                        key = "blacklist", name = "Blacklist (Never Opens)", order = 3,
+                        add = Config.AddContainerBlacklist, remove = Config.RemoveContainerBlacklist,
+                    }),
                 },
             },
         }
@@ -1271,15 +997,13 @@ local function CreateAdvancedOptions()
                 order = 1,
                 fontSize = "medium",
             },
-            debugMode = {
+            debugMode = Bind(nil, "debugMode", {
                 type = "toggle",
                 name = "Debug Mode",
                 desc = "Show debug messages in chat, including automation phases taking 2 ms or longer.",
                 width = "full",
                 order = 2,
-                get = CreateAccessor(nil, "debugMode").get,
-                set = CreateAccessor(nil, "debugMode").set,
-            },
+            }),
             safetyInfo = {
                 type = "group",
                 name = "Safety Features (Always Active)",
@@ -1312,7 +1036,7 @@ end
 -- With Show Advanced Settings off (account-wide, off by default) only the controls named in
 -- BASIC show; every other control, a new one included, is advanced until it is listed here.
 -- Tiers only hide: nothing moves and no saved value changes. Notes follow the controls
--- beside them. Profiles are untiered. Paths are option keys from the page down.
+-- beside them. Profiles are added after ApplyTiers, so they are untiered. Paths are option keys from the page down.
 local BASIC = {}
 for _, path in ipairs({
     "general.coreSettings.enabled", "general.coreSettings.automationToggle",
@@ -1323,33 +1047,8 @@ for _, path in ipairs({
     BASIC[path] = true
 end
 
-local UNTIERED_PAGES = { profiles = true }
-
 local function ShowingAdvanced()
-    local config = JustQuest.Core.GetModule("Config")
-    return config ~= nil and config.GetGlobal("showAdvanced") == true
-end
-
--- Headers and plain notes follow the controls beside them; a description named in BASIC or
--- drawing its own widget is a control.
-local function IsFollower(path, node)
-    if node.type == "header" then return true end
-    return node.type == "description" and not node.dialogControl and not BASIC[path]
-end
-
-local function SortedKeys(args)
-    local keys = {}
-    for k, v in pairs(args) do
-        if type(v) == "table" then keys[#keys + 1] = k end
-    end
-    table.sort(keys, function(a, b)
-        local oa, ob = args[a].order, args[b].order
-        oa = type(oa) == "number" and oa or 100
-        ob = type(ob) == "number" and ob or 100
-        if oa ~= ob then return oa < ob end
-        return tostring(a) < tostring(b)
-    end)
-    return keys
+    return Config.GetGlobal("showAdvanced") == true
 end
 
 local function HideUnlessAdvanced(node)
@@ -1388,66 +1087,36 @@ end
 -- Marks every node under args basic or not and wraps the hidden of each that is not.
 -- Returns whether any control under args is basic, and those basic controls.
 local function Tier(args, prefix)
-    local keys = SortedKeys(args)
-    local basic, owned = {}, {}
+    local basic, owned, controls = {}, {}, {}
     local anyBasic = false
-    local pageControls = {}
     -- Controls and groups first: their tier is their own.
-    for _, k in ipairs(keys) do
-        local node = args[k]
+    for k, node in pairs(args) do
         if node.type == "group" then
-            basic[k], owned[k] = Tier(node.args or {}, prefix .. k .. ".")
-        elseif not IsFollower(prefix .. k, node) then
+            basic[k], owned[k] = Tier(node.args, prefix .. k .. ".")
+        elseif node.type ~= "description" then
             basic[k] = BASIC[prefix .. k] == true
             owned[k] = basic[k] and { node } or {}
         end
         if basic[k] then anyBasic = true end
+        for _, control in ipairs(owned[k] or {}) do controls[#controls + 1] = control end
     end
-    for _, k in ipairs(keys) do
-        for _, c in ipairs(owned[k] or {}) do pageControls[#pageControls + 1] = c end
-    end
-    -- Headers and notes follow their segment (header to header); a segment with no
-    -- controls follows the whole level.
-    local i = 1
-    while i <= #keys do
-        local j, segmentBasic, hasControl = i, false, false
-        local segmentControls = {}
-        repeat
-            local k = keys[j]
-            if basic[k] ~= nil then
-                hasControl = true
-                if basic[k] then segmentBasic = true end
-                for _, c in ipairs(owned[k]) do segmentControls[#segmentControls + 1] = c end
-            end
-            j = j + 1
-        until j > #keys or args[keys[j]].type == "header"
-        if not hasControl then segmentBasic, segmentControls = anyBasic, pageControls end
-        for n = i, j - 1 do
-            local k = keys[n]
-            if basic[k] == nil then
-                basic[k] = segmentBasic
-                HideWhenEmpty(args[k], segmentControls)
-            end
-        end
-        i = j
-    end
-    for _, k in ipairs(keys) do
-        local node = args[k]
-        if not basic[k] then
+    for k, node in pairs(args) do
+        if basic[k] == nil then  -- a note: it follows the controls on its level
+            HideWhenEmpty(node, controls)
+            if not anyBasic then HideUnlessAdvanced(node) end
+        elseif not basic[k] then
             HideUnlessAdvanced(node)
         elseif node.type == "group" then
             HideWhenEmpty(node, owned[k])
         end
     end
-    return anyBasic, pageControls
+    return anyBasic, controls
 end
 
 -- A page with no basic control hides entirely (its tab is not drawn).
 local function ApplyTiers(pages)
     for page, node in pairs(pages) do
-        if not UNTIERED_PAGES[page] and type(node) == "table" and node.args then
-            if not Tier(node.args, page .. ".") then HideUnlessAdvanced(node) end
-        end
+        if node.args and not Tier(node.args, page .. ".") then HideUnlessAdvanced(node) end
     end
 end
 
@@ -1472,13 +1141,9 @@ local function BuildOptionsTable()
                 width = "full",
                 order = 0,
                 disabled = false,
-                get = function()
-                    local config = JustQuest.Core.GetModule("Config")
-                    return config ~= nil and config.GetGlobal("showAdvanced") == true
-                end,
+                get = ShowingAdvanced,
                 set = function(_, value)
-                    local config = JustQuest.Core.GetModule("Config")
-                    if config then config.SetGlobal("showAdvanced", value or nil) end
+                    Config.SetGlobal("showAdvanced", value or nil)
                     if ACR then
                         ACR:NotifyChange("JustQuest")
                     end
@@ -1492,13 +1157,10 @@ local function BuildOptionsTable()
             advanced = CreateAdvancedOptions(),
         },
     }
-    options.args.general.name = "General"
-    options.args.general.order = 0
     ApplyTiers(options.args)
     
     -- Add profiles if AceDB is available
-    local config = JustQuest.Core.GetModule("Config")
-    local db = config and config.GetDatabase()
+    local db = Config.GetDatabase()
     if db and LibStub then
         local AceDBOptions = LibStub("AceDBOptions-3.0", true)
         if AceDBOptions then
@@ -1515,22 +1177,22 @@ end
 -- Registration
 -- ============================================================
 
+local registered, settingsPage
+
 -- Register the options table and add it to the Blizzard AddOns settings list.
--- Idempotent (guarded by uiCache); called at startup so JustQuest always shows
--- in the AddOns panel, and again from ShowConfig as a safety net.
+-- Idempotent; called at startup so JustQuest always shows in the AddOns panel, and again from
+-- ShowConfig as a safety net.
 local function EnsureRegistered()
-    if not uiCache.registered and ACR then
+    if not registered and ACR then
         ACR:RegisterOptionsTable("JustQuest", BuildOptionsTable())
-        uiCache.registered = true
+        registered = true
     end
 
-    if not uiCache.addedToBlizz and ACD and uiCache.registered then
+    if registered and ACD and not settingsPage then
         -- One Settings page with the pages as tabs. A Settings sub-page can't be hidden while
         -- the game runs, so with Show Advanced Settings off it would open empty; a hidden tab
         -- is simply not drawn.
-        uiCache.blizzFrames["JustQuest"] = ACD:AddToBlizOptions("JustQuest", "JustQuest")
-
-        uiCache.addedToBlizz = true
+        settingsPage = ACD:AddToBlizOptions("JustQuest", "JustQuest")
     end
 end
 
@@ -1546,7 +1208,7 @@ function ConfigUI.ShowConfig()
     -- the client API documents a numeric ID while AceConfigDialog stores the
     -- name, so fall back to the standalone window if the Settings panel refuses.
     local opened = false
-    if Settings and Settings.GetCategory and Settings.OpenToCategory and uiCache.blizzFrames["JustQuest"] then
+    if Settings and Settings.GetCategory and Settings.OpenToCategory and settingsPage then
         opened = pcall(function()
             local category = Settings.GetCategory("JustQuest")
             if not category then error("JustQuest settings category not found") end
@@ -1559,10 +1221,7 @@ function ConfigUI.ShowConfig()
     elseif ACD then
         ACD:Open("JustQuest")
     else
-        local services = JustQuest.Core.GetModule("Services")
-        if services then
-            services.Debug("ConfigUI", "Could not open options UI - use /jq help")
-        end
+        Info("Could not open the options panel - use /jq help")
     end
 end
 

@@ -38,7 +38,8 @@ local function SkippedQuestNote(skippedQuests)
     end
     if not fmt then return nil end
     local title = skipped.title
-    if type(title) ~= "string" or (issecretvalue and issecretvalue(title)) then
+    local services = GetServices()
+    if type(title) ~= "string" or (services and services.IsSecret(title)) then
         title = "this quest"
     end
     if #title > SKIP_TITLE_MAX then
@@ -56,9 +57,9 @@ end
 -- UnitGUID("npc") returns a "secret value" under addon taint (11.x+), and
 -- comparing it with ==/~= raises an error that aborts the whole pass. Compare
 -- through pcall and treat an uncomparable (secret) pair as the SAME npc, so
--- automation continues instead of crashing. Per-NPC loop protection still has
--- chain-depth + time-decay as a backstop. Truthiness checks (if not guid) are
--- unaffected and stay inline.
+-- automation continues instead of crashing: the per-interaction option history and
+-- chain depth still bound the walk. Truthiness checks (if not guid) are unaffected
+-- and stay inline.
 local function rawEq(a, b) return a == b end
 local function SameNPC(a, b)
     local ok, equal = pcall(rawEq, a, b)
@@ -77,8 +78,8 @@ local FAILED_GOSSIP_TTL = 5.0
 local state = {
     chainDepth = 0,
     automationHalted = false,
-    lastShowTime = 0,
     expectedGUID = nil,
+    selectedNPC = nil,  -- NPC the last option was taken from; compared through SameNPC only
     failedGossipNPC = nil,
     failedGossipTime = 0,
     failedGossipFingerprint = nil,
@@ -254,47 +255,28 @@ end
 -- ============================================================
 
 local function SelectOption(option, safetyEngine, services)
-    if not (option and C_GossipInfo) then return false end
+    if not safetyEngine.OptionIsAvailable(option) then return false end
 
-    if not safetyEngine then
-        safetyEngine = GetSafetyEngine()
-    end
-    if not services then
-        services = GetServices()
-    end
-
-    if safetyEngine and not safetyEngine.OptionIsAvailable(option) then
-        return false
-    end
-
-    local started = services and services.ProfileStart and services.ProfileStart()
-    local success
+    local started = services.ProfileStart()
+    local ok
     if option.gossipOptionID then
-        local ok = pcall(C_GossipInfo.SelectOption, option.gossipOptionID)
-        success = ok
+        ok = pcall(C_GossipInfo.SelectOption, option.gossipOptionID)
     elseif option.orderIndex and C_GossipInfo.SelectOptionByIndex then
-        local ok = pcall(C_GossipInfo.SelectOptionByIndex, option.orderIndex)
-        success = ok
+        ok = pcall(C_GossipInfo.SelectOptionByIndex, option.orderIndex)
     else
         return false
     end
-    if services and services.ProfileEnd then services.ProfileEnd("Gossip selection", started) end
+    services.ProfileEnd("Gossip selection", started)
 
-    if not success then return false end
-    if services and services.NoteStep then services.NoteStep() end
-
-    if safetyEngine then
-        safetyEngine.MarkSelection(option.gossipOptionID or option.orderIndex)
-    end
+    if not ok then return false end
+    services.NoteStep()
+    safetyEngine.MarkSelection(option.gossipOptionID or option.orderIndex)
 
     -- Seeded with the menu as it stands: the client keeps showing it until the server's reply
     -- lands, and this check must act on the reply, not re-judge the menu we just answered.
     -- The reply's own events (GOSSIP_SHOW, QUEST_DETAIL) still trigger passes of their own.
-    if services and services.ScheduleContentCheck then
-        local pumpDelay = services.GetTiming and services.GetTiming("QUEST_PUMP_STANDARD", 0.15) or 0.15
-        services.ScheduleContentCheck(pumpDelay, "after_gossip_selection",
-            services.ContentFingerprint and (services.ContentFingerprint()))
-    end
+    services.ScheduleContentCheck(JustQuest.Constants.TIMING.QUEST_PUMP_STANDARD, "after_gossip_selection",
+        (services.ContentFingerprint()))  -- the parentheses keep only its first value
 
     return true
 end
@@ -317,10 +299,10 @@ local function TrySelectSafeOption(option, safetyEngine, services)
     state.failedGossipTime = 0
     state.failedGossipFingerprint = nil
     -- Marks a close or re-show landing shortly after this as server-driven, not the
-    -- player leaving. Re-readable, unlike the consumable flag this replaced.
+    -- player leaving.
     state.lastSelectTime = GetTime()
     state.closedSinceSelect = false
-    state.selectedNPC = GetServices().SafeCall(UnitGUID, "npc")  -- compared only through SameNPC
+    state.selectedNPC = GetServices().SafeCall(UnitGUID, "npc")
     -- Automation is moving again - any "left for manual" note no longer applies.
     SetFooterNote(nil)
     return true
@@ -632,23 +614,11 @@ function GossipEngine.OnGossipShow(snapshot)
     end
     if not services.IsAutomationContextAllowed() then return false end
 
-    state.lastShowTime = GetTime()
-
-    -- A menu opening well after our last selection is a NEW conversation, even at the
-    -- same NPC - the guards must not carry over. Target change was the only reset, so
-    -- re-talking to an NPC you'd already auto-selected at (a flight master whose map you
-    -- closed, say) found its option still repeat-blocked, forever. That is why services
-    -- "were never reached": they had been reached once, and burned.
-    -- Guarded on a selection having actually happened: ResetLoopGuards zeroes the
-    -- timestamp, so an unguarded check re-fires on every pass and would wipe the
-    -- failed-menu fingerprint that a repump poll had just set - turning each cheap
-    -- re-check into a full re-walk of the menu.
-    -- The extra clause IS the difference from the close path below: with no selection yet
-    -- there is nothing to age out, and resetting anyway would wipe a fingerprint the
-    -- repump poll had just set.
-    -- And only after a close: the player coming back means the frame shut first. A menu
-    -- that re-shows slowly with no close in between is the server still driving the same
-    -- conversation, and resetting there re-armed the option just taken.
+    -- A menu opening well after our last selection, with a close in between, is a new
+    -- conversation even at the same NPC, so the guards reset (else a flight master re-opened
+    -- later stays repeat-blocked). Without a selection there is nothing to age out, and resetting
+    -- would wipe the failed-menu fingerprint; without a close it is the server still driving the
+    -- same conversation.
     if (state.lastSelectTime or 0) > 0 and state.closedSinceSelect and not IsServerContinuation() then
         ResetLoopGuards()
     end
@@ -687,12 +657,7 @@ function GossipEngine.OnGossipClosed(interactionIsContinuing)
     -- loop guards must survive it, or a menu that re-shows after every selection wipes
     -- its own repeat history and chain depth each cycle and walks without bound.
     --
-    -- This is a TIMESTAMP, not a consumable flag, and that is the whole point: one
-    -- logical close can raise GOSSIP_CLOSED more than once. A flag got spent by the first event, so
-    -- the second read as "player left" and reset every guard at once - repeat history,
-    -- failed-menu fingerprint and chain depth together - which re-armed the option just
-    -- taken and spun the whole thing. A timestamp gives the same answer however many
-    -- times it is asked.
+    -- A timestamp, not a flag: one logical close can raise GOSSIP_CLOSED more than once.
     -- No "did we ever select" guard here, unlike the show path: a close with no selection
     -- behind it IS the player leaving, which is exactly when the guards should clear.
     --
@@ -710,7 +675,7 @@ function GossipEngine.OnGossipClosed(interactionIsContinuing)
     -- gossip and quest events (QUEST_PROGRESS, QUEST_COMPLETE, QUEST_TURNED_IN)
     -- will handle state transitions. Premature reset causes race conditions:
     -- DispatchContent/repumps see IDLE and start new processing mid-turn-in.
-    -- If truly stuck, SafetyEngine's periodic recovery handles it (1-4s).
+    -- If truly stuck, SafetyEngine's periodic recovery handles it (about 1-2s).
     -- Terminal means the conversation is really over: not mid-step (BUSY), not a close the
     -- server flags as continuing, and not right on the heels of an automation step. A close
     -- between a turn-in and the NPC's next menu is none of those - and tearing down there
@@ -794,10 +759,7 @@ function GossipEngine.OnDisable()
     state.concludedNPC = nil
 end
 
-function GossipEngine.Initialize()
-end
-
--- Reset gossip chain state (called after quest accept to prevent stale depth)
+-- Reset gossip chain state (called after a quest accept or turn-in to prevent stale depth)
 function GossipEngine.ResetChainState()
     state.chainDepth = 0
     state.automationHalted = false
@@ -849,15 +811,7 @@ function GossipEngine.ExplainMenu()
 end
 
 function GossipEngine.GetStateInfo()
-    return {
-        chainDepth = state.chainDepth,
-        automationHalted = state.automationHalted,
-        lastShowTime = state.lastShowTime,
-        expectedGUID = state.expectedGUID,
-        lastSelectTime = state.lastSelectTime,
-        -- Boolean, not the GUID itself: safe to print (the GUID may be secret).
-        conversationConcluded = state.concludedNPC ~= nil,
-    }
+    return { chainDepth = state.chainDepth, automationHalted = state.automationHalted }
 end
 
 -- ============================================================

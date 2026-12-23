@@ -55,6 +55,7 @@ local function Context(slots)
     ns.Core.GetModule = function(name) return c.modules[name] end
     ns.Core.ModuleGetter = function(name) return function() return c.modules[name] end end
     ns.Core.SetupEvents = function() end
+    ns.Core.RegisterEvent = function(frame, event) frame:RegisterEvent(event) return true end
     local function Load(path)
         local chunk = assert(loadfile(root.."\\"..path))
         setfenv(chunk, e)
@@ -69,13 +70,11 @@ local function Context(slots)
         ScheduleOnce = function(key, _, callback) c.timers[key] = callback end,
         ScheduleRepeating = function() end,
         CancelScheduled = function(key) c.timers[key] = nil end,
-        GetTiming = function(_, fallback) return fallback end,
         NoteAutomation = function() c.confirmed = c.confirmed + 1 end,
     }
     c.modules.SafetyEngine = {
         IsState = function(state) return state == "IDLE" end,
         IsBusy = function() return false end,
-        GetStateTime = function() return 10 end,
     }
     c.modules.GameData = { BagTooltipLines = function() return {} end }
     c.config = Load("Core\\Config.lua")

@@ -26,6 +26,8 @@ local function World()
     e.bit = { band = function(a, b) return (a % (b * 2) >= b) and b or 0 end }
     e.GetTime = function() return w.now end
     e.SlashCmdList, e.StaticPopupDialogs = {}, {}
+    w.reportError = function(err) failures[#failures + 1] = "error reported: " .. tostring(err) end
+    e.geterrorhandler = function() return function(err) return w.reportError(err) end end
     e.GetRealZoneText = function() return "Zone" end
     local handlers = {}
     e.CreateFrame = function()
@@ -125,6 +127,7 @@ local function World()
     }
     e.LibStub = function()
         return {
+            Embed = function(self, target) for name, fn in pairs(self) do target[name] = fn end end,
             ScheduleTimer = function(_, fn, delay)
                 local t = { fn = fn, at = w.now + delay }
                 table.insert(w.timers, t)
@@ -139,7 +142,7 @@ local function World()
             CancelAllTimers = function() for _, t in ipairs(w.timers) do t.done = true end end,
         }
     end
-    local ns = { _stats = {} }
+    local ns = {}
     w.ns = ns
     local function Load(path)
         local chunk = assert(loadfile(root .. "\\" .. path))
@@ -173,6 +176,10 @@ local function World()
             w.did.reward = w.did.reward + 1
             w.safety.EndProcessing("manual_reward_selection")
         end,
+        NoteWindowClosed = function() end,
+        NoteTurnedIn = function() end,
+        NoteTakenOver = function() end,
+        ResetProcessingFlag = function() end,
     })
     w.quest = Load("Engines\\QuestEngine.lua")
     w.gossip = Load("Engines\\GossipEngine.lua")
@@ -1220,6 +1227,7 @@ do  -- a quest item from a turn-in lands between two windows of the conversation
         GetContainerItemQuestInfo = function() return { questID = 60, isActive = false } end,
         UseContainerItem = function() used = used + 1 end,
     }
+    w.e.C_Item = { GetItemInfoInstant = function(id) return id, nil, nil, nil, nil, 12 end }  -- a quest item
     w:Panel("QUEST_COMPLETE", 1)
     w:Wait(0.5)
     w:TurnedIn(1)
@@ -1569,6 +1577,21 @@ do  -- a menu closed without a step, a mark, and one with secret names
     w:Wait(5)
     Check("a secret name is never saved", (w:Rows("TALK")[2] or ""):find("<secret>", 1, true) ~= nil, true)
     Check("the recorder itself had no errors", #w:Rows("ERROR"), 0)
+end
+do  -- an error in one of our handlers reaches the player's error handler and is one ERROR row
+    local w = Recorded()
+    local reported, current = 0, function() end
+    w.e.geterrorhandler = function() return current end
+    w.e.seterrorhandler = function(fn) current = fn end
+    current = function() reported = reported + 1 end
+    w.capture.SetEnabled(true)
+    w.quest.OnQuestLogUpdate = function() error("Interface/AddOns/JustQuest/Engines/QuestEngine.lua:1: broken" .. ("x"):rep(450), 0) end
+    w:Fire("QUEST_LOG_UPDATE")
+    Check("reported once", reported, 1)
+    Check("counted once", w:Saved()[1].counts.errors, 1)
+    Check("...with the handler's name", (w:Rows("ERROR")[1] or ""):find("QuestEngine.OnQuestLogUpdate failed:", 1, true) ~= nil, true)
+    current("Interface/AddOns/JustQuest/Core/Config.lua:2: another")
+    Check("an error from elsewhere is still counted", w:Saved()[1].counts.errors, 2)
 end
 do  -- the toggle outlives a reload; empty sessions do not pile up
     local w = Recorded()

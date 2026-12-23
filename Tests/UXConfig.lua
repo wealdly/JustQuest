@@ -134,9 +134,8 @@ do  -- switching, resetting or copying a profile refreshes what was cached from 
     function db:RegisterCallback(name, fn) self.callbacks[name] = fn end
     local AceDB = { New = function() return db end }
     local c = Context(false, function(name) if name == "AceDB-3.0" then return AceDB end end)
-    local rebuilt, refreshed, events, debug = 0, 0, 0, nil
+    local rebuilt, debug = 0, nil
     c.modules.SafetyEngine = { RebuildLists = function() rebuilt = rebuilt + 1 end }
-    c.modules.ContainerEngine = { RefreshConfigCache = function() refreshed = refreshed + 1 end }
     c.modules.Services = { Debug = function() end, SetDebugMode = function(on) debug = on end }
     for _, name in ipairs({ "OnProfileChanged", "OnProfileReset", "OnProfileCopied" }) do
         Equal(type(db.callbacks[name]), "function", name .. " handled")
@@ -147,7 +146,6 @@ do  -- switching, resetting or copying a profile refreshes what was cached from 
     db.callbacks.OnProfileChanged()
     Equal(c.config.Get("gossip", "whitelist")[1], "i need a ride", "new profile read")
     Equal(rebuilt, 1, "gossip lists rebuilt")
-    Equal(refreshed, 1, "container cache refreshed")
     Equal(debug, true, "debug mode follows the profile")
     Equal(setups, 1, "events follow the profile's on/off switch")
     db.callbacks.OnProfileReset()

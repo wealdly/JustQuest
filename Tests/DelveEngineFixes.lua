@@ -42,6 +42,7 @@ local function Context()
     c.config = { enabled = true, delve = { autoTier = true, preferredTier = 3 } }
     ns.Core.ModuleGetter = function(name) return function() return modules[name] end end
     ns.Core.RegisterModule = function(name, mod) modules[name] = mod end
+    ns.Core.RegisterEvent = function(frame, event) frame:RegisterEvent(event) return true end
     modules.Config = { Get = function(group, key)
         if group == nil then return c.config[key] end
         return c.config[group][key]

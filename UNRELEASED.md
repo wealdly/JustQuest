@@ -75,6 +75,14 @@
   longer count as upgrades. Without JustGear, a ring or trinket for an empty second slot does, and
   filling an empty slot beats a small item level gain.
 
+### Reliability
+
+- A change in Questie, QuestieDB, JustGear or the game that JustQuest doesn't know yet now only turns
+  off the part that needs it. Before, it could stop container opening, or all of JustQuest. A gear
+  comparison JustQuest can't read leaves the reward to you.
+- If part of JustQuest breaks, the error now shows like any other addon error instead of JustQuest
+  quietly doing less. If the settings page can't open, `/jq` says so.
+
 ### Settings
 
 - `/jq capture` records what JustQuest does while you play, and why it left something to you, without

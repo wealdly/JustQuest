@@ -77,30 +77,26 @@ local function EnsureFrame()
                           (x / uiScale) + OFFSET_X, (y / uiScale) + OFFSET_Y)
         end
 
-        self.elapsed = (self.elapsed or 0) + elapsed
+        self.elapsed = self.elapsed + elapsed
         if self.elapsed < SPIN_PERIOD then return end
         self.elapsed = 0
-        self.step = ((self.step or 0) % #FRAMES) + 1
+        self.step = self.step % #FRAMES + 1
         self.Text:SetText(FRAMES[self.step])
     end)
 
     return frame
 end
 
--- Arm rather than show. If automation finishes inside SHOW_AFTER - the common case - 
--- Hide() cancels it and nothing ever appears.
+-- Arm rather than show: the delayed callback shows nothing if automation has finished by
+-- then, which is the common case.
 function AutomationIndicator.Show()
     if armedAt then return end  -- already armed or visible; don't restart the clock
     armedAt = GetTime()
 
-    local services = GetServices()
-    if not (services and services.ScheduleOnce) then return end
-
-    services.ScheduleOnce("automation_indicator_show", SHOW_AFTER, function()
+    GetServices().ScheduleOnce("automation_indicator_show", SHOW_AFTER, function()
         -- Re-check rather than trust the arming: automation blips through IDLE between
         -- steps, so "was busy 0.6s ago" is not "is busy now". If it finished in the
         -- meantime, disarm here - nothing else is going to.
-        if not armedAt then return end
         if not StillWorking() then armedAt = nil return end
 
         local f = EnsureFrame()
@@ -119,18 +115,11 @@ end
 
 function AutomationIndicator.Hide()
     armedAt = nil
-    local services = GetServices()
-    if services and services.CancelScheduled then
-        services.CancelScheduled("automation_indicator_show")
-    end
+    GetServices().CancelScheduled("automation_indicator_show")
     if frame then frame:Hide() end
 end
 
-function AutomationIndicator.Initialize() end
-
-function AutomationIndicator.OnDisable()
-    AutomationIndicator.Hide()
-end
+AutomationIndicator.OnDisable = AutomationIndicator.Hide
 
 JustQuest.Core.RegisterModule("AutomationIndicator", AutomationIndicator, {"Services"})
 

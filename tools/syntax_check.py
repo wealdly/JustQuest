@@ -1,4 +1,4 @@
-# Compile every addon Lua file with a real Lua parser and report syntax errors.
+# Compile every addon Lua file with a real Lua 5.1 parser (the game's version) and report syntax errors.
 #
 #   python tools/syntax_check.py [ROOT]
 #
@@ -14,7 +14,7 @@ import os
 import sys
 
 try:
-    import lupa.lua54 as lupa
+    import lupa.lua51 as lupa
 except ImportError:
     sys.exit("lupa not installed - run: pip install lupa")
 
@@ -22,7 +22,7 @@ L = lupa.LuaRuntime()
 # Return only the error (nil on success) so lupa hands back a scalar rather than a tuple.
 compile_lua = L.eval(
     "function(src, name)"
-    "  local fn, err = load(src, name)"
+    "  local fn, err = loadstring(src, name)"
     "  if fn then return nil end"
     "  return err or 'unknown error'"
     "end"

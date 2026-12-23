@@ -13,6 +13,24 @@ local GetConfig       = JustQuest.Core.ModuleGetter("Config")
 local GetSafetyEngine = JustQuest.Core.ModuleGetter("SafetyEngine")
 local GetGameData     = JustQuest.Core.ModuleGetter("GameData")
 
+local function Debug(msg)
+    local services = GetServices()
+    if services then services.Debug("Rewards", msg) end
+end
+
+local function CurrentQuest()
+    return GetQuestID and GetQuestID() or 0
+end
+
+-- kind: "choice" or "reward". 0 is an item, anything else (currency) is not.
+local function LootType(kind, i)
+    return GetQuestItemInfoLootType and GetQuestItemInfoLootType(kind, i) or 0
+end
+
+local function RewardLink(kind, i)
+    return GetQuestItemLink and GetQuestItemLink(kind, i)
+end
+
 -- ============================================================
 -- Reward Processing State
 -- ============================================================
@@ -39,10 +57,10 @@ local function AreRewardItemsCached(numChoices)
     local itemChoiceCount = 0
     for i = 1, numChoices do
         -- Currency choice slots have no item link; skip them for cache counting
-        local lootType = GetQuestItemInfoLootType and GetQuestItemInfoLootType("choice", i) or 0
+        local lootType = LootType("choice", i)
         if lootType == 0 then  -- LOOT_LIST_ITEM
             itemChoiceCount = itemChoiceCount + 1
-            local itemLink = GetQuestItemLink and GetQuestItemLink("choice", i)
+            local itemLink = RewardLink("choice", i)
             if itemLink then
                 local name = GetItemInfo(itemLink)
                 if name then
@@ -58,7 +76,7 @@ end
 --- Request item data for all reward choices so the client caches them.
 local function RequestRewardItemData(numChoices)
     for i = 1, numChoices do
-        local itemLink = GetQuestItemLink and GetQuestItemLink("choice", i)
+        local itemLink = RewardLink("choice", i)
         if itemLink then
             -- GetItemInfo triggers a background load request on cache miss
             GetItemInfo(itemLink)
@@ -87,7 +105,7 @@ end
 
 local function OffersGear(numChoices)
     for i = 1, numChoices do
-        local link = GetQuestItemLink and GetQuestItemLink("choice", i)
+        local link = RewardLink("choice", i)
         local equipSlot = link and select(9, GetItemInfo(link))
         if equipSlot and JustQuest.Constants.EQUIPMENT_SLOTS[equipSlot] then return true end
     end
@@ -106,7 +124,7 @@ end
 -- Seen on Forever after a /reload: a panel with none of its 2 choices, and a log that didn't
 -- list them either. Claiming on none is refused by the server, so nothing is lost by it.
 local function LogChoiceCount()
-    local questID = GetQuestID and GetQuestID() or 0
+    local questID = CurrentQuest()
     if questID == 0 or not GetNumQuestLogChoices then return 0 end
     local ok, count = pcall(GetNumQuestLogChoices, questID, true)
     return ok and tonumber(count) or 0
@@ -138,10 +156,6 @@ local HAND_IN_ANSWER = 3   -- seconds in which "Inventory is full." is about the
 local heldForRoom, heldChoice = nil, nil
 local leftToPlayer = nil   -- the quest whose held page the player took over, until it closes
 
-local function CurrentQuest()
-    return GetQuestID and GetQuestID() or 0
-end
-
 -- Calls fn(kind, index) for what the hand-in gives: the chosen reward and the fixed ones.
 local function ForEachReward(choiceIndex, fn)
     if choiceIndex and choiceIndex > 0 then fn("choice", choiceIndex) end
@@ -149,8 +163,8 @@ local function ForEachReward(choiceIndex, fn)
 end
 
 local function RewardItem(kind, index)
-    if (GetQuestItemInfoLootType and GetQuestItemInfoLootType(kind, index) or 0) ~= 0 then return nil end
-    local link = GetQuestItemLink and GetQuestItemLink(kind, index)
+    if LootType(kind, index) ~= 0 then return nil end
+    local link = RewardLink(kind, index)
     return link, link and tonumber(link:match("item:(%d+)"))
 end
 
@@ -304,7 +318,7 @@ local rewardDataAsked = nil
 
 local function RewardDataPending(numChoices)
     if numChoices > 0 or not JustQuest.Constants.IS_FOREVER or not HaveQuestRewardData then return false end
-    local questID = GetQuestID and GetQuestID() or 0
+    local questID = CurrentQuest()
     if questID == 0 then return false end
     local ok, loaded = pcall(HaveQuestRewardData, questID)
     if not ok then return false end
@@ -324,7 +338,8 @@ end
 -- fresh = a new reward panel (QUEST_COMPLETE), which starts a new data wait; retries and
 -- data-arrival re-checks continue the current one.
 function RewardEngine.ProcessQuestReward(fresh)
-    if fresh then rewardWaitStart = nil end
+    -- An error in an earlier page leaves the flag set: a new page starts clean.
+    if fresh then rewardWaitStart, processingReward = nil, false end
     if processingReward then return end
     processingReward = true
     JustQuest._lastProcessingTime = GetTime()
@@ -335,9 +350,7 @@ function RewardEngine.ProcessQuestReward(fresh)
     
     if not (services and services.ValidateAutomationPreconditions()) then
         processingReward = false
-        if services and services.Debug then
-            services.Debug("Rewards", "ProcessQuestReward blocked - preconditions failed")
-        end
+        Debug("ProcessQuestReward blocked - preconditions failed")
         if safetyEngine then
             safetyEngine.EndProcessing("reward_preconditions_failed")
         end
@@ -348,15 +361,16 @@ function RewardEngine.ProcessQuestReward(fresh)
     
     -- A count the quest log contradicts is waited on like any other missing reward data.
     local countPending = ChoiceCountPending(numChoices)
-    if countPending and services.Debug then
-        services.Debug("Rewards", string.format(
+    local waitedOut = rewardWaitStart and GetTime() - rewardWaitStart >= REWARD_WAIT_MAX
+    if countPending then
+        Debug(string.format(
             "Panel reports %d choice(s) but the quest log lists more - choices not in yet", numChoices))
-    elseif numChoices <= 1 and services.Debug then
-        services.Debug("Rewards", string.format("%d choice(s), quest log %d", numChoices, LogChoiceCount()))
+    elseif numChoices <= 1 then
+        Debug(string.format("%d choice(s), quest log %d", numChoices, LogChoiceCount()))
     end
 
     local dataPending = not countPending and RewardDataPending(numChoices)
-    if dataPending and rewardWaitStart and GetTime() - rewardWaitStart >= REWARD_WAIT_MAX then
+    if dataPending and waitedOut then
         dataPending, rewardDataGaveUp = false, true
     end
 
@@ -375,7 +389,7 @@ function RewardEngine.ProcessQuestReward(fresh)
         and not config.Get("quest", "simpleRewardMode")
         and OffersGear(numChoices) and not WornGearLoaded()
     -- Worn gear is only waited for so long: the comparison then says itself what it is missing.
-    if wornPending and rewardWaitStart and GetTime() - rewardWaitStart >= REWARD_WAIT_MAX then
+    if wornPending and waitedOut then
         wornPending = false
     end
     if countPending or dataPending or not allCached or wornPending then
@@ -384,13 +398,11 @@ function RewardEngine.ProcessQuestReward(fresh)
         local waited = GetTime() - rewardWaitStart
 
         if waited < REWARD_WAIT_MAX then
-            if services.Debug then
-                services.Debug("Rewards", string.format(
-                    "Item data not ready (%d/%d cached%s, %.2fs waited) - re-checking on arrival or in %.2fs",
-                    loadedCount, numChoices, wornPending and ", worn gear still loading"
-                        or dataPending and ", quest reward data still loading" or "", waited,
-                    REWARD_RETRY_DELAY))
-            end
+            Debug(string.format(
+                "Item data not ready (%d/%d cached%s, %.2fs waited) - re-checking on arrival or in %.2fs",
+                loadedCount, numChoices, wornPending and ", worn gear still loading"
+                    or dataPending and ", quest reward data still loading" or "", waited,
+                REWARD_RETRY_DELAY))
             if not dataPending and config and not config.Get("quest", "autoReward") then
                 services.RestoreAutomationFrames()  -- the choice will be the player's either way
             end
@@ -399,18 +411,12 @@ function RewardEngine.ProcessQuestReward(fresh)
                 local function Retry()
                     -- The panel closed while we waited (picked by hand, walked away): nothing
                     -- left to choose, so release the chain instead of choosing blind.
-                    if not (QuestFrameRewardPanel and QuestFrameRewardPanel:IsShown()) then
+                    local ended = not (QuestFrameRewardPanel and QuestFrameRewardPanel:IsShown())
+                        and "reward_panel_closed"
+                        or services.RewardPickedByHand() and "reward_picked_by_hand"
+                    if ended then
                         rewardWaitStart = nil
-                        local s = GetSafetyEngine()
-                        if s then s.EndProcessing("reward_panel_closed") end
-                        return
-                    end
-                    -- The player picked a reward by hand meanwhile: the hand-in is theirs.
-                    local info = _G.QuestInfoFrame
-                    if info and (info.itemChoice or 0) > 0 then
-                        rewardWaitStart = nil
-                        local s = GetSafetyEngine()
-                        if s then s.EndProcessing("reward_picked_by_hand") end
+                        if safetyEngine then safetyEngine.EndProcessing(ended) end
                         return
                     end
                     -- An unrelated popup (a party invite) came up meanwhile: wait it out, as for
@@ -432,11 +438,9 @@ function RewardEngine.ProcessQuestReward(fresh)
         -- would read nil quality/value for the uncached choices and can silently pick
         -- the wrong reward — so surface it for manual selection instead of guessing.
         rewardWaitStart = nil
-        if services.Debug then
-            services.Debug("Rewards", string.format(
-                "Item data still missing after %.2fs (%d/%d cached) - halting for manual selection",
-                waited, loadedCount, numChoices))
-        end
+        Debug(string.format(
+            "Item data still missing after %.2fs (%d/%d cached) - halting for manual selection",
+            waited, loadedCount, numChoices))
         RewardEngine.HaltForManualSelection(countPending and "reward_choices_not_loaded"
             or "reward_items_not_loaded")
         return
@@ -449,23 +453,8 @@ function RewardEngine.ProcessQuestReward(fresh)
             RewardEngine.HaltForManualSelection("special_reward_choice")
             return
         end
-        if config.Get("quest", "simpleRewardMode") then
-            if services.Debug then
-                services.Debug("Rewards", "Simple mode: selecting highest vendor value")
-            end
-            local bestIdx = RewardEngine.GetHighestVendorValue(numChoices)
-            if not bestIdx then
-                RewardEngine.HaltForManualSelection("no_comparable_reward_value")
-                return
-            end
-            RewardEngine.SelectReward(bestIdx)
-            return
-        end
-
-        if RewardEngine.AllRewardsTrivial(numChoices) then
-            if services.Debug then
-                services.Debug("Rewards", "All trivial rewards: fast vendor value selection")
-            end
+        if config.Get("quest", "simpleRewardMode") or RewardEngine.AllRewardsTrivial(numChoices) then
+            Debug("Simple mode or all trivial: selecting highest vendor value")
             local bestIdx = RewardEngine.GetHighestVendorValue(numChoices)
             if not bestIdx then
                 RewardEngine.HaltForManualSelection("no_comparable_reward_value")
@@ -481,12 +470,12 @@ function RewardEngine.ProcessQuestReward(fresh)
             RewardEngine.SelectReward(rewardChoice)
         else
             if not haltReason then
-                services.Debug("Rewards", "Significant rewards detected - manual selection required")
+                Debug("Significant rewards detected - manual selection required")
             end
             RewardEngine.HaltForManualSelection(haltReason or "multiple_significant_rewards", haltDetail)
         end
     else
-        services.Debug("Rewards", "Auto-reward disabled")
+        Debug("Auto-reward disabled")
         RewardEngine.HaltForManualSelection("auto_reward_disabled")
     end
     processingReward = false
@@ -510,9 +499,7 @@ function RewardEngine.SelectReward(choiceIndex)
     -- GetQuestReward would silently spend gold without the normal confirmation popup.
     local moneyRequired = GetQuestMoneyToGet and GetQuestMoneyToGet() or 0
     if moneyRequired > 0 then
-        if services and services.Debug then
-            services.Debug("Rewards", "Quest requires payment (" .. moneyRequired .. " copper) — halting for manual confirmation")
-        end
+        Debug("Quest requires payment (" .. moneyRequired .. " copper) — halting for manual confirmation")
         RewardEngine.HaltForManualSelection("expensive_quest_requires_payment")
         return
     end
@@ -522,7 +509,7 @@ function RewardEngine.SelectReward(choiceIndex)
         return
     end
 
-    local handIn = numChoices == 0 and emptyHandIns[GetQuestID and GetQuestID() or 0]
+    local handIn = numChoices == 0 and emptyHandIns[CurrentQuest()]
     if handIn == "refused" then
         RewardEngine.HaltForManualSelection("hand_in_refused")
         return
@@ -538,13 +525,12 @@ function RewardEngine.SelectReward(choiceIndex)
     end
 
     if handIn == "sent" then
-        services.Debug("Rewards", "Hand-in already on its way")
+        Debug("Hand-in already on its way")
     else
-        services.Debug("Rewards", "Selecting reward: " .. tostring(choiceIndex or "default"))
+        Debug("Selecting reward: " .. tostring(choiceIndex or "default"))
         services.SafeCall(GetQuestReward, choiceIndex)
         if services.NoteStep then services.NoteStep() end
-        JustQuest._stats.getRewardCalls = (JustQuest._stats.getRewardCalls or 0) + 1
-        services.Debug("Rewards", "Issued GetQuestReward(" .. tostring(choiceIndex or "nil") .. ")")
+        Debug("Issued GetQuestReward(" .. tostring(choiceIndex or "nil") .. ")")
     end
     JustQuest._lastProcessingTime = GetTime()
     
@@ -553,7 +539,7 @@ function RewardEngine.SelectReward(choiceIndex)
     -- Trust WoW event system: QUEST_TURNED_IN will fire and reset state to IDLE
     -- Schedule a safety fallback in case the event doesn't fire (e.g., GetQuestReward failed)
     if services and services.ScheduleOnce then
-        local fallbackTimeout = JustQuest.Constants.TIMING.AUTO_RECOVERY_TIMEOUT or 5.0
+        local fallbackTimeout = JustQuest.Constants.TIMING.AUTO_RECOVERY_TIMEOUT
         services.CancelScheduled("reward_select_fallback")
         services.ScheduleOnce("reward_select_fallback", fallbackTimeout, function()
             local s = GetSafetyEngine()
@@ -576,37 +562,34 @@ end
 
 function RewardEngine.RequiresManualReview(numChoices)
     if numChoices <= 1 then return false end
-    local gameData, services = GetGameData(), GetServices()
+    local gameData = GetGameData()
     for i = 1, numChoices do
-        local lootType = GetQuestItemInfoLootType and GetQuestItemInfoLootType("choice", i) or 0
+        local lootType = LootType("choice", i)
         local reason
         if lootType ~= 0 then
             reason = "non-item reward choice"
         elseif not (gameData and gameData.RewardReviewReason) then
             reason = "reward analysis unavailable"
         else
-            reason = gameData.RewardReviewReason(GetQuestItemLink and GetQuestItemLink("choice", i))
+            reason = gameData.RewardReviewReason(RewardLink("choice", i))
         end
         if reason then
-            if services then services.Debug("Rewards", "Manual review: choice " .. i .. " - " .. reason) end
+            Debug("Manual review: choice " .. i .. " - " .. reason)
             return true
         end
     end
     return false
 end
 
+-- Only asked once RequiresManualReview has passed the choices, so all of them are items.
 function RewardEngine.AllRewardsTrivial(numChoices)
-    if RewardEngine.RequiresManualReview(numChoices) then return false end
     -- Trivial = all choices are low-quality non-equippable items with no special value.
-    -- Currency choices and any equippable gear (even uncommon/green) always go through
-    -- smart analysis: green gear can be a real upgrade in current-content leveling.
+    -- Any equippable gear (even uncommon/green) goes through smart analysis: green gear can
+    -- be a real upgrade in current-content leveling.
     local gameData = GetGameData()
     local checkedCount = 0
     for i = 1, numChoices do
-        local lootType = GetQuestItemInfoLootType and GetQuestItemInfoLootType("choice", i) or 0
-        if lootType == 1 then return false end  -- currency choice is never trivial
-
-        local itemLink = GetQuestItemLink and GetQuestItemLink("choice", i)
+        local itemLink = RewardLink("choice", i)
         if itemLink then
             local _, _, quality, _, _, _, _, _, equipSlot = GetItemInfo(itemLink)
             if quality then
@@ -623,15 +606,13 @@ function RewardEngine.AllRewardsTrivial(numChoices)
     return checkedCount > 0
 end
 
--- Returns nil when nothing actually scored — the caller must halt rather than fall back
--- to choice 1. Rewards with no vendor price (currencies, no itemLink yet) used to return
--- index 1 as though it had won a comparison that never happened.
+-- nil when nothing has a vendor price: the caller halts instead of claiming the first choice.
 function RewardEngine.GetHighestVendorValue(numChoices)
     local bestIdx = nil
     local bestValue = 0
 
     for i = 1, numChoices do
-        local itemLink = GetQuestItemLink and GetQuestItemLink("choice", i)
+        local itemLink = RewardLink("choice", i)
         if itemLink then
             local _, _, _, _, _, _, _, _, _, _, vendorPrice = GetItemInfo(itemLink)
             if vendorPrice and vendorPrice > bestValue then
@@ -658,11 +639,11 @@ function RewardEngine.HaltForManualSelection(reason, detail)
     -- menu for an answer that is not coming.
     local questEngine = JustQuest.Core.GetModule("QuestEngine")
     if questEngine and questEngine.NoteHandInLeft then
-        questEngine.NoteHandInLeft(GetQuestID and GetQuestID())
+        questEngine.NoteHandInLeft(CurrentQuest())
     end
     
     if services then
-        services.Debug("Rewards", "HALT: " .. tostring(reason))
+        Debug("HALT: " .. tostring(reason))
         -- Notify player for non-obvious halts (skip for deliberately disabled auto-reward)
         if reason ~= "auto_reward_disabled" and services.OutputHalt then
             services.OutputHalt(reason, detail)
@@ -684,7 +665,7 @@ function RewardEngine.AnalyzeRewardChoices(numChoices)
     if not gameData then return choices end
     
     for i = 1, numChoices do
-        local lootType = GetQuestItemInfoLootType and GetQuestItemInfoLootType("choice", i) or 0
+        local lootType = LootType("choice", i)
         if lootType == 1 then  -- LOOT_LIST_CURRENCY: no item link, handle as currency
             local name = select(1, GetQuestItemInfo("choice", i)) or "Currency Reward"
             choices[i] = {
@@ -700,7 +681,7 @@ function RewardEngine.AnalyzeRewardChoices(numChoices)
                 canUse = true
             }
         else
-            local itemLink = GetQuestItemLink and GetQuestItemLink("choice", i)
+            local itemLink = RewardLink("choice", i)
             if not itemLink then
                 choices[i] = {
                     index = i,
@@ -760,20 +741,31 @@ end
 -- ============================================================
 
 -- Gear scoring lives in the separate JustGear addon: its own stat weights or a Pawn scale on
--- Retail, class/role weights or a Pawn scale on WoW Forever. Its answer is nil for no opinion, { status = "unknown" } to
--- leave the choice to the player, or a verdict. A missing or failing JustGear is no opinion.
-local function JustGearVerdict(itemLink)
+-- Retail, class/role weights or a Pawn scale on WoW Forever. Its answer is nil for no opinion,
+-- { status = "unknown" } to leave the choice to the player, or a verdict. A missing or failing
+-- JustGear is no opinion.
+function RewardEngine.GearComparer()
     local justGear = rawget(_G, "JustGear")
     local api = type(justGear) == "table" and rawget(justGear, "API")
     local compare = type(api) == "table" and api.CompareReward
-    if type(compare) ~= "function" then return nil end
+    return type(compare) == "function" and compare or nil
+end
+
+local function JustGearVerdict(itemLink)
+    local compare = RewardEngine.GearComparer()
+    if not compare then return nil end
     local ok, verdict = pcall(compare, itemLink)
     if not ok then
-        local services = GetServices()
-        if services then services.Debug("Rewards", "JustGear reward comparison failed: " .. tostring(verdict)) end
+        Debug("JustGear reward comparison failed: " .. tostring(verdict))
         return nil
     end
-    return type(verdict) == "table" and verdict or nil
+    if type(verdict) ~= "table" then return nil end
+    -- Without a yes or no it would read as "not an upgrade" and the pick would go by vendor value.
+    if verdict.status ~= "unknown" and type(verdict.isUpgrade) ~= "boolean" then
+        Debug("JustGear verdict not understood - left to the player")
+        return { status = "unknown", reason = "class_stats_unknown" }
+    end
+    return verdict
 end
 
 function RewardEngine.CompareWithEquipped(rewardInfo)
@@ -817,9 +809,8 @@ function RewardEngine.CompareWithEquipped(rewardInfo)
         return {
             isUpgrade          = verdict.isUpgrade,
             reason             = verdict.reason,
-            pawnPercentUpgrade = verdict.pawnPercentUpgrade,
-            baselineScore      = verdict.baselineScore,
-            upgradeText        = verdict.upgradeText,
+            pawnPercentUpgrade = type(verdict.pawnPercentUpgrade) == "number" and verdict.pawnPercentUpgrade or nil,
+            upgradeText        = type(verdict.upgradeText) == "string" and verdict.upgradeText or nil,
             rewardLevel        = rewardLevel,
         }
     end
@@ -927,8 +918,7 @@ end
 function RewardEngine.SelectSmartChoice(choices)
     for _, choice in ipairs(choices) do
         if choice.manualReviewReason or choice.isCurrency then
-            local services = GetServices()
-            if services then services.Debug("Rewards", "Special reward choice - manual selection required") end
+            Debug("Special reward choice - manual selection required")
             return nil
         end
     end
@@ -990,15 +980,13 @@ function RewardEngine.SelectSmartChoice(choices)
         unknownGear = unknownGear or unknownWhiteGear
     end
 
-    local services = GetServices()
-    
     -- The only usable choice wins outright, unless it is no upgrade and something else sells.
     local only = #usableChoices == 1 and usableChoices[1]
     local info = only and only.upgradeInfo
     local sellInstead = only and #tradeGoods > 0 and not (only.isCollectible or only.isSignificant)
         and not (info and (info.isUpgrade or info.status == "unknown"))
     if only and not cannotWearValuable and not sellInstead then
-        services.Debug("Rewards", "Single usable choice: " .. usableChoices[1].name)
+        Debug("Single usable choice: " .. usableChoices[1].name)
         return usableChoices[1].index
     end
     
@@ -1007,13 +995,14 @@ function RewardEngine.SelectSmartChoice(choices)
     if #unknownCollectibles > 0 then
         local collectible = unknownCollectibles[1]
         local collectibleType = collectible.isMount and "Mount" or (collectible.isPet and "Pet" or "Toy")
-        services.Debug("Rewards", string.format("PRIORITY: Unknown %s - %s", collectibleType, collectible.name))
+        Debug(string.format("PRIORITY: Unknown %s - %s", collectibleType, collectible.name))
         return collectible.index
     end
     
-    -- PRIORITY 2: Halt for significant items (Epic+, BoE)
+    -- PRIORITY 2: Halt for significant items (BoE or warbound-until-equipped at or above your
+    -- item level; legendary+)
     if #significantChoices > 0 then
-        services.Debug("Rewards", #significantChoices .. " significant choice(s) detected - halting for manual selection")
+        Debug(#significantChoices .. " significant choice(s) detected - halting for manual selection")
         return nil
     end
 
@@ -1023,18 +1012,15 @@ function RewardEngine.SelectSmartChoice(choices)
     
     -- PRIORITY 3: Item level upgrades (for leveling characters)
     if #upgrades > 0 then
-        -- Rank by Pawn PercentUpgrade when available, otherwise by ilvl delta.
-        -- All choices in a single reward set will have used the same path (Pawn or ilvl)
-        -- so mixing the two scoring modes per-choice is not expected.
+        -- JustGear's gain fraction when it has one, else the item-level difference scaled to
+        -- about 0.1% a level. A set can mix both when JustGear has no opinion on one item; the
+        -- scales are only roughly comparable.
         local function upgradeScore(choice)
             local info = choice.upgradeInfo
             if info.pawnPercentUpgrade and info.pawnPercentUpgrade > 0 then
                 return info.pawnPercentUpgrade
             end
-            -- `difference` is only set by the ilvl path — the Pawn and empty-slot paths
-            -- leave it nil, so with a 0 buffer every equal-ilvl "upgrade" scored 0 and
-            -- ties were broken by list order. Fall back to the reward's own item level
-            -- so a real comparison decides.
+            -- Only the item-level path sets difference; the reward's own level breaks ties.
             -- A free slot gains the whole item.
             local difference = info.difference or (info.reason == "empty_slot" and info.rewardLevel) or 0
             return difference * 0.001 + (info.rewardLevel or 0) * 0.000001
@@ -1050,19 +1036,19 @@ function RewardEngine.SelectSmartChoice(choices)
             end
         end
 
-        services.Debug("Rewards", string.format("Picked [%s]: %s",
+        Debug(string.format("Picked [%s]: %s",
             tostring(bestUpgrade.name), PickText(bestUpgrade.upgradeInfo)))
         return bestUpgrade.index
     end
     
     -- PRIORITY 4: Vendor value fallback
-    -- If all choices failed usability check (currency tokens, crests), compare all choices.
+    -- Nothing usable (trade goods, or gear this character can't wear): compare them all.
     local candidates = #usableChoices > 0 and usableChoices or choices
     if #usableChoices > 0 then
         for _, choice in ipairs(tradeGoods) do table.insert(usableChoices, choice) end
     end
     if #usableChoices == 0 then
-        services.Debug("Rewards", "No usable choices (currency tokens/crests?) - falling back to all choices by vendor value")
+        Debug("No usable choices - comparing all by vendor value")
     end
     local bestChoice = candidates[1]
     if not bestChoice then
@@ -1083,35 +1069,18 @@ function RewardEngine.SelectSmartChoice(choices)
 
     local gameData = GetGameData()
     local priceStr = gameData and gameData.FormatMoney(bestValue) or (bestValue .. " copper")
-    services.Debug("Rewards", "Best vendor value: " .. (bestChoice.name or "?") .. " (" .. priceStr .. ")")
+    Debug("Best vendor value: " .. (bestChoice.name or "?") .. " (" .. priceStr .. ")")
 
     return bestChoice.index
 end
 
 -- ============================================================
--- Quality Assessment
+-- Debug and Logging
 -- ============================================================
 
-function RewardEngine.GetQualityColor(quality)
-    local colors = {
-        [0] = "|cff9d9d9d", -- Poor (gray)
-        [1] = "|cffffffff", -- Common (white) 
-        [2] = "|cff1eff00", -- Uncommon (green)
-        [3] = "|cff0070dd", -- Rare (blue)
-        [4] = "|cffa335ee", -- Epic (purple)
-        [5] = "|cffff8000", -- Legendary (orange)
-        [6] = "|cffe6cc80", -- Artifact
-        [7] = "|cff00ccff", -- Heirloom
-    }
-    return colors[quality] or "|cffffffff"
-end
+local function FormatRewardChoice(choice)
+    local result = (choice.name or "Unknown") .. " (q" .. tostring(choice.quality) .. ")"
 
-function RewardEngine.FormatRewardChoice(choice)
-    if not choice then return "Unknown" end
-    
-    local qualityColor = RewardEngine.GetQualityColor(choice.quality)
-    local result = qualityColor .. (choice.name or "Unknown") .. "|r"
-    
     if choice.itemLevel and choice.itemLevel > 0 then
         result = result .. " (iLvl " .. choice.itemLevel .. ")"
     end
@@ -1126,18 +1095,14 @@ function RewardEngine.FormatRewardChoice(choice)
     return result
 end
 
--- ============================================================
--- Debug and Logging
--- ============================================================
-
 function RewardEngine.LogRewardAnalysis(choices)
     local services = GetServices()
     if not (services and JustQuest._debugMode) then return end  -- all output is Debug
     
-    services.Debug("Rewards", "=== Reward Analysis ===")
+    Debug("=== Reward Analysis ===")
     for i, choice in ipairs(choices) do
         if choice then
-            local info = RewardEngine.FormatRewardChoice(choice)
+            local info = FormatRewardChoice(choice)
             local flags = {}
             
             if choice.canUse == false then table.insert(flags, "UNUSABLE") end
@@ -1162,21 +1127,21 @@ function RewardEngine.LogRewardAnalysis(choices)
             end
             
             local flagStr = #flags > 0 and " [" .. table.concat(flags, ",") .. "]" or ""
-            services.Debug("Rewards", "  " .. i .. ": " .. info .. flagStr)
+            Debug("  " .. i .. ": " .. info .. flagStr)
             
             if choice.upgradeInfo then
                 local prefix = choice.upgradeInfo.isUpgrade and "    ✓ Upgrade" or "    ✗ Not upgrade"
                 local reason = choice.upgradeInfo.reason or "unknown"
                 if choice.upgradeInfo.currentLevel then
-                    services.Debug("Rewards", string.format("%s: %s (current %d → reward %d)", 
+                    Debug(string.format("%s: %s (current %d → reward %d)",
                         prefix, reason, choice.upgradeInfo.currentLevel, choice.upgradeInfo.rewardLevel or 0))
                 else
-                    services.Debug("Rewards", prefix .. ": " .. reason)
+                    Debug(prefix .. ": " .. reason)
                 end
             end
         end
     end
-    services.Debug("Rewards", "======================")
+    Debug("======================")
 end
 
 function RewardEngine.GetRecommendedChoice(numChoices)
