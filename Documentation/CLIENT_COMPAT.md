@@ -71,7 +71,12 @@ in place. On branch `merge/forever`: `pre-merge/retail-wip` (Retail WIP), `pre-m
   claim on 1 would be final, so a lone choice is never claimed on Forever
   (`single_choice_unconfirmed`; none of 549 recorded quest windows had exactly 1). Asking the game for
   the panel again is JustFix's job (`Fixes/QuestChoices.lua`, `CompleteQuest()`); JustQuest starts
-  over on the new `QUEST_COMPLETE`.
+  over on the new `QUEST_COMPLETE`. The game never answered that in the two recorded cases, although
+  `HaveQuestRewardData` was true in both; talking to the NPC again listed every choice each time.
+- An addon can't start an NPC interaction, not even from a key press or click: `/run
+  C_PlayerInteractionManager.InteractUnit("target")` gave `ADDON_ACTION_FORBIDDEN` (Forever 1.60.1.71619).
+  Only the game's own INTERACTTARGET binding can. Not tried: `C_GossipInfo.SelectActiveQuest(questID)`
+  while the reward panel is open, which may reopen it at NPCs with a menu.
 - A hand-in without bag room is refused on Forever too: `UI_ERROR_MESSAGE` "Inventory is full.", chat
   "<quest> failed: Inventory is full.", and the window closes (recorded 3 times for quest 182). One
   that is certain to be refused is kept back on the open page (`bags_full`) and sent on a
