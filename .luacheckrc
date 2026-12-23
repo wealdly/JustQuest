@@ -10,7 +10,7 @@
 std = "lua51"
 max_line_length = false
 
-exclude_files = { "Libs/", "dist/", "tools/", "Tests/" }
+exclude_files = { ".claude/", "Libs/", "dist/", "tools/", "Tests/" }
 
 -- Intentional writable globals: SavedVariables, slash command registration, the `_`
 -- throwaway, and WoW's global dialog registry.
