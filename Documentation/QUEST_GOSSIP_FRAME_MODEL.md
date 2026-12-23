@@ -116,6 +116,23 @@ On WoW Forever (122 recorded sessions, 9 November to 6 December 2026; medians):
 - `QUEST_ITEM_UPDATE` never fired while a progress or reward page was up, so uncached reward
   items are found by polling (`REWARD_RETRY_DELAY`).
 
+### Why Timers Stay
+
+Every timer was checked against both clients' UI source in December 2026. None could be swapped for
+an event: most are deadlines for a reply that may never come. Ideas that need in-game proof first:
+
+- `QUESTLINE_UPDATE` for the follow-up hint: its only user in the client is the open world map. It
+  may only bring a look forward, never move the regular ones.
+- `QUEST_DATA_LOAD_RESULT` only for quests in the open menu: other quests' data also restarts
+  a look after a modifier tap or a changed setting.
+
+`PLAYER_INTERACTION_MANAGER_FRAME_HIDE` and `TRADE_CLOSED` bring the bag scan forward after a vendor,
+mailbox or trade closes. The event was recorded on Forever for a trainer and an innkeeper, not yet
+for a vendor or mailbox, so the 30s scan stays.
+
+A window that is up before its list needs no timer of its own: the handler returns "waiting" and the
+running content check comes back to it.
+
 ## Lone Gossip Option
 
 The client clicks a lone flagged option itself and never shows the frame. Simplified from
