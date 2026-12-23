@@ -4,14 +4,15 @@ Chat output goes through `Services/Services.lua`:
 
 - `Services.Debug(module, msg)`: shown only with `/jq debug on`, with a timestamp in seconds and
   the module name. Also feeds the session recorder below.
-- `Services.Info(msg)`: the answer to something the player did. Automation itself stays out of chat.
+- `Services.Info(msg)`: the answer to something the player did. Automation itself
+  stays out of chat, except the opt-in Summarize in Chat line.
 - `Services.Warn(msg)`: a problem the player should know about.
 
 Use direct `print()` only for the answer to something the player did (a slash-command report, the
-Quick Exit result) and as a fallback when Services is missing. The local `Debug` in
-`Core/Config.lua` forwards to `Services.Debug`; its own print is used only if Services failed to
-load. An error in one of our own handlers is logged there and passed to the player's error handler
-(`Run` in `Core/Core.lua`). The reports are in `Core/Config.lua` (`Config.InspectCurrentFrame`,
+Quick Exit result) and as a fallback when Services is missing. An error in
+one of our own handlers, timers or bag scans is logged through `Services.Debug` and passed to the
+player's error handler (`Run` in `Core/Core.lua`, the timer wrappers in `Services/Services.lua`,
+`RunScan` in `Engines/ContainerEngine.lua`). The reports are in `Core/Config.lua` (`Config.InspectCurrentFrame`,
 `Config.ProbeWindows`, the `/jq` command handler) and `Engines/DelveEngine.lua` (the power-choice
 probe).
 
@@ -36,5 +37,5 @@ sessions; the toggle survives `/reload` and logins. `/jq mark <note>` flags a mo
 - Who took a step comes from `debugstack` in a post-hook: JustQuest, another addon's folder,
   the client's own auto-pick ("game"), or the player.
 - Limits: 6000 rows over 30 sessions, oldest dropped. Secret values are saved as `<secret>`.
-- An engine-line format it reads: `State: BUSY -> IDLE (reason)`, `DispatchContent skipped:`,
-  `HALT:` and `Popup ...: SKIP`. Changing those texts means changing `EngineLine`.
+- It reads some engine lines by their text. `Tests/CaptureEngineText.lua` lists them and fails when
+  one is reworded.

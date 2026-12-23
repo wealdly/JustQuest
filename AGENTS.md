@@ -85,8 +85,10 @@ left for the player.
   accessors via `Core.ModuleGetter`.
 - Wrap unstable WoW calls in `pcall` or `Services.SafeCall`. Check `InCombatLockdown()`
   before UI actions.
-- Prefix timer keys with the module name (`Services.ScheduleOnce("QuestEngine_retry", ...)`);
-  keep timing values in `Constants.TIMING`.
+- Timer keys share one table: use a unique snake_case name that says the feature
+  (`"reward_data_retry"`). A one-shot step that a manual takeover or teardown must cancel also
+  goes in `AUTOMATION_TIMERS` (`Services/Services.lua`); leave out one that has to outlive the
+  conversation. Keep timing values in `Constants.TIMING`.
 - Use plain finds (`string.find(s, text, 1, true)`) for literal text.
 - No temporary debug code or `print()` left in committed files; use `Services.Debug`.
 

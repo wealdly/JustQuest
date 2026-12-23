@@ -14,23 +14,11 @@ itself, read the client UI source.
 - `QuestFrameProgressPanel` - Quest progress/turn-in check (QUEST_PROGRESS event)
 - `QuestFrameRewardPanel` - Quest completion/reward selection (QUEST_COMPLETE event)
 
-**Key Characteristics:**
-- Only ONE panel visible at a time (mutual exclusivity enforced)
-- Frame automatically hides all other panels when showing one
-- Each panel triggers when specific event fires
-
 ### Gossip Frame System
 
 **Primary Frame:** `GossipFrame`  
 **Main Panel:** `GossipFrame.GreetingPanel`  
 **Uses ScrollBox system** with dynamic button pools
-
-**Button Types (GOSSIP_BUTTON_TYPE constants):**
-1. `GOSSIP_BUTTON_TYPE_TITLE` (1) - Greeting text
-2. `GOSSIP_BUTTON_TYPE_DIVIDER` (2) - Visual separator
-3. `GOSSIP_BUTTON_TYPE_OPTION` (3) - Gossip option (vendor, teleport, etc.)
-4. `GOSSIP_BUTTON_TYPE_ACTIVE_QUEST` (4) - Quest turn-in
-5. `GOSSIP_BUTTON_TYPE_AVAILABLE_QUEST` (5) - New quest offer
 
 ## Event Flow & State Machines
 
@@ -86,8 +74,7 @@ fingerprint clear only where a conversation really ends.
   continuing, so re-talking to a flight master after closing its map still works.
 - `GOSSIP_CONFIRM` is not handled at all. While the game's confirm popup is up,
   `Services.IsAutomationContextAllowed` refuses every pass (`HasActiveStaticPopup`), and that
-  gate is what keeps confirms with the player. The old `OnGossipConfirm` handler only ran if
-  our event handler beat the popup, and then it zeroed chain depth.
+  gate is what keeps confirms with the player.
 - `QUEST_ACCEPTED` resets the chain (`ResetChainState`) only for the quest JustQuest is accepting
   (`QuestEngine.IsAcceptingQuest`). It also fires for bonus objectives and world quests picked up
   mid-conversation. It never changes the state: `OnQuestDetail` already ended the step, and the
@@ -117,7 +104,7 @@ On WoW Forever (122 recorded sessions, 9 November to 6 December 2026; medians):
   each step (`Services.NoteStep`). Whatever leaves a window to the player reveals it at once
   (`EndProcessing` with a non-continuing reason, a pass that found nothing). The deadline timer is
   not an `AUTOMATION_TIMERS` key, so a teardown cannot strand a hidden window, and OnHide resets
-  the alpha. Replaced Fast Mode and the 0.25s step pace, which existed to even out the flashing.
+  the alpha.
 - **`QUEST_ACCEPTED` can land after the NPC's next menu.** So an offer is stamped when it is picked
   (`recentAcceptAttempts`) and cleared when any quest window opens (`NoteWindowOpened`: a
   repeatable hand-in opens its progress page), the follow-up hold starts at `AcceptQuest`, and

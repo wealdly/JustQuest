@@ -10,7 +10,7 @@ Hold Shift, Ctrl or Alt at any time to pause it and deal with an NPC yourself. H
 - Turns in finished quests, campaign quests first
 - Finds quest dialog buried in gossip menus
 - Opens vendors, trainers and flight masters on the first click, even behind small talk
-- Picks rewards by vendor value, or stops when the choice matters
+- Picks rewards by vendor value, or stops when the choice matters (off until you turn it on)
 - Opens containers sitting in your bags
 - Skips cinematics
 
@@ -47,7 +47,7 @@ When it leaves a dialog alone, a note at the bottom of the panel says why.
 
 ## Options
 
-Anything that answers a pop-up for you is off until you turn it on - delve tiers, anima powers, the climb, cinematic skipping.
+Anything that answers a pop-up for you is off until you turn it on - reward choices, delve tiers, anima powers, the climb, cinematic skipping.
 
 `/jq` opens the panel, `/jq help` lists commands, `/jq inspect` shows what JustQuest is seeing if you want to know why it did or didn't act. Per-profile settings via Ace3.
 

@@ -1,7 +1,7 @@
 # Cross-addon contracts
 
 What JustQuest publishes to and reads from its sibling addons. Facts below are from the code
-in this checkout and the sibling checkouts on 2026-12-11; none of the cross-addon behavior has
+in this checkout and the sibling checkouts on 2026-12-23; none of the cross-addon behavior has
 been verified in game.
 
 ## Published: `JustQuest.API` (version 1)
@@ -20,9 +20,10 @@ Consumers (sibling checkouts):
 - JustGear `Services/Services.lua` (`Services.QuestAutomationBusy`): accepts any numeric
   `api.version >= 1`, calls `IsBusy` in `pcall`, and treats a failing call as busy so it never
   equips during a quest turn-in. Bumping the version changes nothing in JustGear.
-- JustGear `Services.OldJustQuestLoaded`: a JustQuest module registered as `"GearAdvisor"`
-  (`JustQuest.Core.GetModule("GearAdvisor")`) marks a JustQuest from before the split, and
-  JustGear then turns off its own advice and Auto-Equip. Never register a module by that name.
+- Never register a module named `GearAdvisor` (JustGear turns off its advice and Auto-Equip),
+  `ShareEngine` (JustShare pauses sharing) or `PawnStatInjection` (JustPawn): each marks a
+  JustQuest from before the split. Never publish `JustQuest.GearScoring`: JustJunk uses it as the
+  scorer when JustGear has none it can read.
 - JustShare `Core.lua`: checks only that `IsBusy` is a function, calls it in `pcall`, and
   treats a failure as busy.
 - `IsAutomationEnabled` has no consumer in the sibling checkouts today.
@@ -58,12 +59,15 @@ the siblings migrate from them the first time they run next to JustQuest, which 
 version. AceDB keeps keys it has no default for, so leaving them alone is enough.
 
 - JustGear `Core/Config.lua` (`Config.MigrateFromJustQuest`) deep-copies `profileKeys` and, per
-  `profiles[name]`: `gearSwap` (all but `weightItemLevel`), `quest.usePawnScoring`,
-  `quest.pawnUseLootSpec` and `enabled == false`.
+  `profiles[name]`: `gearSwap` (all but `weightItemLevel`), `quest.pawnUseLootSpec` and
+  `enabled == false`.
+- JustShare `Config.lua` (`OffInJustQuest`) reads `profileKeys` and
+  `profiles[name].quest.shareWithParty`.
 
 ## Not read by JustQuest
 
-- `_G.JustGear.GearScoring` (v1) is consumed by JustJunk, not JustQuest.
+- Scoring through `_G.JustGear.GearScoring` (v1) is consumed by JustJunk. JustQuest uses only its
+  `ShortReason`, for the wording above.
 - The EventRegistry events `JustGear.GearScoringChanged` and `JustPawn.ScoresChanged` are not
   registered by JustQuest; a reward choice asks JustGear afresh each time.
 - Questie data (`Questie`, `QuestieLoader`, and QuestieDB through `GetLibQuestieDB` or, where

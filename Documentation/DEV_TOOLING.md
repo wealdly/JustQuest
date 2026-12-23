@@ -81,8 +81,8 @@ Only when the maintainer asks.
 
 Not part of the addon or its tests; outputs are provenance and curation aids.
 
-- `tools/dump_anima_powers.py` regenerates [anima_powers_reference.md](anima_powers_reference.md);
-  with `--uncurated-only --out <scratch folder>/<file>` it lists the powers without a score.
+- `tools/dump_anima_powers.py --out <file>` lists every anima power, with the ones already scored in
+  bold; `--uncurated-only` lists only those without a score.
   `tools/audit_anima_scores.py --out <file>` checks the scores: run it after editing
   `Database/AnimaPowerDB.lua`; missing ranks and unblocked trap siblings must be `_none_`. Both
   read Retail spell CSVs; their default `--csv-dir` is the sibling

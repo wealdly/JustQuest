@@ -15,7 +15,7 @@ JustQuest handles the repetitive parts of questing automatically:
 - **Turns in completed quests** - prioritizes important/campaign quests
 - **Selects gossip options** that lead to quests (blue "(Quest)" labeled options)
 - **Opens services through small talk** - vendors, trainers, flight masters and the like fire immediately, even when parked behind a line of chatter
-- **Picks quest rewards** intelligently (highest vendor value, or halts for significant upgrades)
+- **Picks quest rewards** intelligently (highest vendor value, or halts for significant upgrades; optional, off by default)
 - **Opens reward containers** from quest rewards automatically
 - **Picks anima powers and starts the climb in Torghast** (optional, off by default)
 - **Skips cinematics and movies** (optional)
@@ -31,10 +31,10 @@ JustQuest is designed to be safe by default - it won't blindly click through eve
 ### What It Avoids
 
 - **Teleports, portals and skips** - Never picked for you; a menu that holds one is left to you unless it also has a quest option or one you whitelisted. The game's own gossip cost and code prompts are never answered
-- **Blacklisted content** - Built-in database of known dangerous NPCs, quests, and gossip options
+- **Blacklisted content** - Built-in lists of quests and gossip options that are never picked for you, plus your own
 - **PvP quests** - Skipped unless explicitly enabled
 - **Quests shared by other players** - Left for you to accept unless you turn on Accept Shared Group Quests
-- **ForceGossip NPCs** - Menus the server marks "show the player" are never auto-advanced (whitelisted options are the deliberate exception)
+- **ForceGossip NPCs** - Menus the server marks "show the player" are left to you when they have several options (whitelisted options are the deliberate exception)
 - **Reward and event options** - Dialog options that grant items, cast a spell, or play a cinematic are left for you
 - **Encounter starters** - Dialog exploration stands down in group instances, where the one conversation option is often "begin the fight"
 - **Significant rewards** - Legendary gear, recipes and rewards with special effects are left for you when there is more than one choice. In Smart mode, so is tradeable gear good enough to sell
@@ -118,7 +118,7 @@ keep working as you set them.
 | Section | Purpose |
 |---------|---------|
 | **Quests** | Which quests are accepted, and how their rewards are chosen - quest types, blocked quests, reward mode, currency costs |
-| **NPCs** | How gossip menus are handled - aggressive vs conservative, whitelist/blacklist keywords |
+| **NPCs** | Whitelist and blacklist keywords for gossip menus |
 | **Instances** | Delve tier, Torghast anima powers and climb, Quick Exit and instance reset |
 | **Containers** | Auto-open mode, whitelist/blacklist management |
 | **Advanced** | Debug mode and the always-on safety summary |

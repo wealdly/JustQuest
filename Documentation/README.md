@@ -25,12 +25,6 @@ order live in [JustQuest.toc](../JustQuest.toc).
 | Recording a play session (`/jq capture`) and reading it | [OUTPUT_SYSTEM.md](OUTPUT_SYSTEM.md#session-capture) |
 | Quest and gossip frame behavior | [QUEST_GOSSIP_FRAME_MODEL.md](QUEST_GOSSIP_FRAME_MODEL.md) |
 
-## Anima powers (Torghast)
-
-| Question | Read |
-|---|---|
-| Power reference | [anima_powers_reference.md](anima_powers_reference.md) |
-
 ## Maintenance
 
 - One owner per rule; everything else links. AGENTS.md owns the rules and the safety list,

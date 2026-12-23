@@ -1,6 +1,6 @@
 # Dump every anima power the client knows about, with id and description, for curation.
 #
-#   python tools/dump_anima_powers.py [--csv-dir DIR] [--out FILE] [--uncurated-only]
+#   python tools/dump_anima_powers.py --out FILE [--csv-dir DIR] [--uncurated-only]
 #
 # The roster comes from SpellLabel: LabelID 630 marks roguelike-run powers (Torghast and the
 # 8.3 Horrific Visions share it). That is the enumeration the PlayerChoice DB2 tables would
@@ -30,7 +30,7 @@ def newest(csv_dir, prefix):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv-dir", default=os.path.join(ROOT, "..", "JustAC", "Documentation", "wow_spell_csv"))
-    ap.add_argument("--out", default=os.path.join(ROOT, "Documentation", "anima_powers_reference.md"))
+    ap.add_argument("--out", required=True)
     ap.add_argument("--uncurated-only", action="store_true",
                     help="omit powers already in AnimaPowerDB")
     ap.add_argument("--class", dest="klass", default=None,
@@ -174,7 +174,7 @@ def main():
         shown = ", ".join(f"**{i}**" if i in mine else str(i) for i in ids)
         out.append(f"| {shown} | {cls or ' - '} | {nm} | {d[:300].replace('|', chr(92)+'|')} |")
 
-    os.makedirs(os.path.dirname(args.out), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     io.open(args.out, "w", encoding="utf-8", newline="\n").write("\n".join(out) + "\n")
 
     fully = sum(1 for _, _, ids, mine, _, _ in rows if len(mine) == len(ids))
