@@ -49,8 +49,8 @@ end
 -- silent for the rest of the session. It re-checks BUSY when it fires anyway.
 local AUTOMATION_TIMERS = {
     "content_repump",
-    "quest_processing_timeout", "deferred_onquestlog_update",
-    "reward_data_retry", "reward_select_fallback",
+    "deferred_onquestlog_update",
+    "reward_data_retry",
     "state_recovery_resume",
     "legacy_api_poll",
     "blocked_QUEST_DETAIL", "blocked_QUEST_PROGRESS", "blocked_QUEST_COMPLETE",
@@ -317,6 +317,10 @@ local function HasActiveStaticPopup()
         local popup = _G["StaticPopup" .. i]
         if popup and popup:IsVisible() then return true end
     end
+    -- If an update replaces those frames, the game's own answer keeps us out from behind a popup.
+    if not _G.StaticPopup1 and StaticPopup_IsAnyDialogShown then
+        return Services.SafeCall(StaticPopup_IsAnyDialogShown) == true
+    end
     return false
 end
 
@@ -523,6 +527,12 @@ function Services.IsManualConversation()
     return manualConversation and DialogFrameShown()
 end
 
+-- hooksecurefunc raises for a function the client does not have. A prompt we then can't see
+-- answered stays the player's.
+local function HookGossip(name, fn)
+    if C_GossipInfo and C_GossipInfo[name] then hooksecurefunc(C_GossipInfo, name, fn) end
+end
+
 function Services.SetupDialogHooks()
     for _, frame in ipairs({ QuestFrame, GossipFrame }) do
         if frame and not frame._jqDialogHooked then
@@ -543,14 +553,14 @@ function Services.SetupDialogHooks()
         end)
         -- The game's own menu buttons select by index. With a prompt up, this is the click that
         -- raised it, not one that moved on from it.
-        hooksecurefunc(C_GossipInfo, "SelectOptionByIndex", function()
+        HookGossip("SelectOptionByIndex", function()
             if gossipPromptUnanswered and not Services.IsPlayerDecisionOpen() then
                 promptMenuClicked = true
             end
         end)
         -- Both prompts answer by selecting the option again with their text; a plain click on an
         -- option, the player's or ours, passes none.
-        hooksecurefunc(C_GossipInfo, "SelectOption", function(_, text)
+        HookGossip("SelectOption", function(_, text)
             if gossipPromptUnanswered and text ~= nil then
                 ClearGossipPrompt()
                 -- Seeded with the menu just answered: until the server replies there is
@@ -1395,8 +1405,8 @@ function Services.Initialize()
     -- Sync debug flag from Config so Debug() never needs to call GetModule
     local config = JustQuest.Core.GetModule("Config")
     Services.SetDebugMode(config and config.Get(nil, "debugMode"))
-    Services.SetupDialogHooks()
     Services.SetupInteractionListener()
+    Services.SetupDialogHooks()
 end
 
 function Services.OnDisable()

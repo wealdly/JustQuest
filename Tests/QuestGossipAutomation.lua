@@ -1108,22 +1108,6 @@ Test("unfinished-delve check is off on WoW Forever and when the API fails", func
     Equal(c.services.IsUnfinishedDelve(), false)
 end)
 
--- The quest-step timeout is the TIMING constant, read as is; the generated advanced.* timing keys were misspelled and nothing read them.
-Test("quest-step timeout comes from Constants.TIMING, unscaled", function()
-    for _, fast in ipairs({ false, true }) do
-        local c = Context()
-        c.config.fastMode = fast  -- saved by an older version: ignored
-        Equal(c.ns.Constants.TIMING.QUEST_PROCESSING_TIMEOUT, 3.0)
-        c.ns.Constants.TIMING.QUEST_PROCESSING_TIMEOUT = 7
-        c.options = { { gossipOptionID = 20, name = "Vendor", status = 0, selectOptionWhenOnlyOption = true } }
-        c.quest.OnGossipShow(nil, nil, {})
-        local found = false
-        for _, timer in ipairs(c.timers) do
-            if timer.due == c.now + 7 then found = true end
-        end
-        assert(found, "no timeout scheduled at the TIMING value")
-    end
-end)
 Test("no advanced setting is left: timing and chain depth are built in", function()
     local c = Context()
     Equal(c.ns.Constants.DEFAULTS.profile.advanced, nil)

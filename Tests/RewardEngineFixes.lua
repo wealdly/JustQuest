@@ -379,6 +379,16 @@ Test("white gear is judged by JustGear, not by what it sells for", function()
             { { quality = 1, price = 10 }, { quality = 1, price = 50 } }), 1)
     end
 end)
+Test("rewards that all sell for nothing are the player's call, not the first one", function()
+    for _, forever in ipairs({ false, true }) do
+        local picked, halted = Pick(forever, { ["item:1"] = NO, ["item:2"] = NO },
+            { { quality = 2, price = 0 }, { quality = 2, price = 0 } })
+        Equal(picked, nil)
+        Equal(halted, "no_comparable_reward_value")
+        Equal(Pick(forever, { ["item:1"] = NO, ["item:2"] = NO },
+            { { quality = 2, price = 0 }, { quality = 2, price = 1 } }), 2)
+    end
+end)
 Test("a JustGear verdict without a clear yes or no is the player's call", function()
     for _, forever in ipairs({ false, true }) do
         for _, odd in ipairs({ {}, { upgrade = true }, { isUpgrade = "yes" }, { status = "new" } }) do

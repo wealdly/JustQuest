@@ -70,6 +70,8 @@
   taken as if they were gear.
 - A valuable tradeable piece your class can't wear now also stops the automatic pick.
 - Trade goods count for what they sell for.
+- When none of the rewards is an upgrade and none sells for anything, the choice is left to you
+  instead of the first one being taken.
 - A popup that appears while reward details are loading no longer stops the automatic pick.
 - Retail: shirts, tabards, bags, and off-hand items you can't hold beside a bow, gun or crossbow no
   longer count as upgrades. Without JustGear, a ring or trinket for an empty second slot does, and

@@ -402,17 +402,13 @@ end
 
 local function ResetProcessing()
     local safetyEngine = GetSafetyEngine()
-    local services = GetServices()
     
     -- Guard: skip EndProcessing if already IDLE (HandleGossip may have called it)
     if safetyEngine and safetyEngine.GetState() ~= "IDLE" then
         safetyEngine.EndProcessing("quest_reset")
     end
-    if services then
-        services.CancelScheduled("quest_processing_timeout")
-        -- content_repump is left alone: this also runs when a choice window closes, and a
-        -- look already pending must survive that.
-    end
+    -- content_repump is left alone: this also runs when a choice window closes, and a look
+    -- already pending must survive that.
     
     lastResetTime = GetTime()
     
@@ -421,31 +417,13 @@ end
 
 local function StartProcessing()
     local safetyEngine = GetSafetyEngine()
-    local services = GetServices()
-    
+
     if not (safetyEngine and safetyEngine.CanProcess()) then return false end
-    if not services then return false end
     
-    local timeout = JustQuest.Constants.TIMING.QUEST_PROCESSING_TIMEOUT
     if not safetyEngine.BeginProcessing("processing") then return false end
     
     JustQuest._lastProcessingTime = GetTime()
-    
-    -- Simple timeout guard
-    services.CancelScheduled("quest_processing_timeout")
-    services.ScheduleOnce("quest_processing_timeout", timeout, function()
-        local safety = GetSafetyEngine()
-        -- A currency prompt waits on the player for as long as they take; resetting under it
-        -- made the popup's Turn In do nothing. Its own buttons and OnHide release BUSY.
-        if safety and safety.IsBusy() and not safety.IsWaitingOnPlayer()
-                and GetTime() - (JustQuest._lastProcessingTime or 0) > timeout then
-            ResetProcessing()
-            -- The step we took never landed (the poll stopped on it as "handled"), so
-            -- nothing else is looking: look again rather than leave the next quest sitting.
-            services.ScheduleContentCheck(0.05, "processing_timeout")
-        end
-    end)
-    
+
     return true
 end
 

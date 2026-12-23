@@ -163,8 +163,6 @@ local function OnQuestTurnedIn(questID)
     local endsStep = JustQuest._rewardQuestID == questID or (safety and not safety.IsBusy())
     if JustQuest._rewardQuestID == questID then
         JustQuest._rewardQuestID, JustQuest._rewardNPC = nil, nil
-        -- Its "did the turn-in land?" check would otherwise fire under the next quest's step.
-        if services then services.CancelScheduled("reward_select_fallback") end
     end
     local questEngine = JustQuest.Core.GetModule("QuestEngine")
     if questEngine then

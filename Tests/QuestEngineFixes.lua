@@ -170,7 +170,7 @@ local function LeaveOnProgress(c, id)
     c.completable = true
 end
 
-Test("currency prompt outlives the processing timeout", function()
+Test("Turn In on the currency prompt works however long the player takes", function()
     local c = GossipContext({ 100 })
     Equal(c.quest.OnGossipShow(), true)
     c.now = c.now + 0.2
@@ -181,13 +181,6 @@ Test("currency prompt outlives the processing timeout", function()
     c.env.StaticPopupDialogs.JUSTQUEST_CONFIRM_CURRENCY.OnAlt(nil, c.popup)
     Equal(c.calls.complete, 1)
     Equal(c.whitelist[100], true)
-end)
-
-Test("processing timeout still resets an unanswered step", function()
-    local c = GossipContext({ 100 })
-    Equal(c.quest.OnGossipShow(), true)
-    c:Advance(3.5)
-    Equal(c.safety.GetState(), "IDLE")
 end)
 
 Test("a hand-in left for the player goes after the NPC's other turn-ins", function()
@@ -313,4 +306,4 @@ Test("closing the quest window takes the currency prompt down", function()
     Equal(c.safety.GetState(), "IDLE")
 end)
 
-assert(count == 9)
+assert(count == 8)

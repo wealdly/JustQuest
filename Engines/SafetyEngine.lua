@@ -136,9 +136,8 @@ function SafetyEngine.Initialize()
     statusAvailable      = getEnum("GossipOptionStatus", "Available")
     statusAlreadyComplete = getEnum("GossipOptionStatus", "AlreadyComplete")
 
-    SafetyEngine.RebuildLists()
-
-    -- Periodic stuck-state recovery
+    -- Periodic stuck-state recovery. The only net under a stalled step, so it is armed before
+    -- anything that reads saved data.
     if services and services.ScheduleRepeating then
         -- The tick is added to both thresholds below as delay, so keep it short.
         services.ScheduleRepeating("safety_stuck_state_recovery", 0.5, function()
@@ -149,14 +148,9 @@ function SafetyEngine.Initialize()
             local timeSinceActivity = GetTime() - (JustQuest._lastProcessingTime or 0)
             local frameOpen = services.IsInteractionFrameOpen()
 
-            -- Backup visibility guarantee: the quest/gossip frame is hidden (alpha 0) while
-            -- automation answers it, and Services reveals it when its time is up. If a frame is still open after automation
-            -- has gone quiet for ~0.75s - stalled while BUSY, or settled into IDLE
-            -- with the frame left for the player (manual pick, leftover gossip) - it
-            -- must be revealed; otherwise it stays invisible and un-clickable (the
-            -- "walk away to force-close it" trap). A live drain refreshes activity
-            -- faster than this, so it stays hidden through continuing steps.
-            if frameOpen and timeSinceActivity > 0.75 then
+            -- Backup for the dialog_reveal timer (Services): a window left hidden can't be clicked.
+            -- Every step refreshes the activity time, so a chain that is moving stays hidden.
+            if frameOpen and timeSinceActivity > JustQuest.Constants.TIMING.DIALOG_REPLY_WAIT then
                 services.RestoreAutomationFrames()
             end
 
@@ -175,6 +169,8 @@ function SafetyEngine.Initialize()
             end
         end)
     end
+
+    SafetyEngine.RebuildLists()
 end
 
 -- ============================================================

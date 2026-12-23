@@ -153,7 +153,7 @@ local function HidePowerFrame(ns)
     if PlayerChoiceFrame and PlayerChoiceFrame.SetAlpha then
         PlayerChoiceFrame:SetAlpha(0)
         powerFrameHidden = true
-        -- Counts as activity, or periodic recovery (reveals after 0.75s quiet) undoes the hide.
+        -- Counts as activity, or periodic recovery (reveals after DIALOG_REPLY_WAIT) undoes the hide.
         JustQuest._lastProcessingTime = GetTime()
     end
 end

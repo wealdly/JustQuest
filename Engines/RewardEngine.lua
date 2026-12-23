@@ -532,28 +532,10 @@ function RewardEngine.SelectReward(choiceIndex)
         if services.NoteStep then services.NoteStep() end
         Debug("Issued GetQuestReward(" .. tostring(choiceIndex or "nil") .. ")")
     end
+    -- QUEST_TURNED_IN ends the step; SafetyEngine's periodic recovery does if it never comes.
     JustQuest._lastProcessingTime = GetTime()
     
     processingReward = false
-    
-    -- Trust WoW event system: QUEST_TURNED_IN will fire and reset state to IDLE
-    -- Schedule a safety fallback in case the event doesn't fire (e.g., GetQuestReward failed)
-    if services and services.ScheduleOnce then
-        local fallbackTimeout = JustQuest.Constants.TIMING.AUTO_RECOVERY_TIMEOUT
-        services.CancelScheduled("reward_select_fallback")
-        services.ScheduleOnce("reward_select_fallback", fallbackTimeout, function()
-            local s = GetSafetyEngine()
-            if s and s.IsBusy() then
-                -- Still BUSY after timeout - GetQuestReward may have failed
-                local frameOpen = (QuestFrame and QuestFrame:IsShown()) or
-                                 (QuestFrameRewardPanel and QuestFrameRewardPanel:IsShown())
-                if not frameOpen then
-                    services.Debug("Rewards", "Fallback recovery: QUEST_TURNED_IN did not fire, resetting state")
-                    s.EndProcessing("reward_fallback_recovery")
-                end
-            end
-        end)
-    end
 end
 
 -- ============================================================
@@ -1050,22 +1032,13 @@ function RewardEngine.SelectSmartChoice(choices)
     if #usableChoices == 0 then
         Debug("No usable choices - comparing all by vendor value")
     end
-    local bestChoice = candidates[1]
-    if not bestChoice then
-        return 1
-    end
-    local bestValue = bestChoice.vendorPrice or 0
-
-    for i = 2, #candidates do
-        local c = candidates[i]
-        if c then
-            local choiceValue = c.vendorPrice or 0
-            if choiceValue > bestValue then
-                bestChoice = c
-                bestValue = choiceValue
-            end
+    local bestChoice, bestValue = nil, 0
+    for _, c in ipairs(candidates) do
+        if (c.vendorPrice or 0) > bestValue then
+            bestChoice, bestValue = c, c.vendorPrice
         end
     end
+    if not bestChoice then return nil, "no_comparable_reward_value" end
 
     local gameData = GetGameData()
     local priceStr = gameData and gameData.FormatMoney(bestValue) or (bestValue .. " copper")

@@ -133,7 +133,6 @@ JustQuest.Constants.TIMING = {
     -- automation steps (one server round-trip), NOT the whole loop — _lastProcessingTime
     -- updates every step, so a stall only grows the gap when a step's reply never comes.
     -- A normal step is well under a second, so ~1.5s already clears worst-case latency.
-    QUEST_PROCESSING_TIMEOUT = 3.0,
     AUTO_RECOVERY_TIMEOUT = 1.5,
     REINTERACT_QUEST_WINDOW = 0.5,
     -- How long a menu whose option was just taken is left alone while its reply is on the way.

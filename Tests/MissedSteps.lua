@@ -1721,5 +1721,59 @@ do  -- hours of it stay within the cap
     Check("...and saying what was lost", w:Saved()[1].dropped > 0, true)
 end
 
+do  -- a step the game never answers is ended by the periodic recovery, which looks again
+    local w = World()
+    w:Menu({ active = { { questID = 1, title = "Done", isComplete = true } } })
+    w:Wait(0.3)
+    Check("the turn-in was opened", w.did.select[1], 1)
+    Check("...and is waited on", w.safety.GetState(), "BUSY")
+    w:Wait(1.9)
+    Check("an unanswered step does not stay busy", w.safety.GetState(), "IDLE")
+    w:Wait(4)
+    Check("...and is tried again", w.did.select[2], 1)
+end
+do  -- the backup reveal waits for the dialog's own deadline, then never leaves it hidden
+    for phase = 0, 4 do
+        local w = World()
+        w.e.GossipFrame.shown = true
+        w:Wait(5 + phase * 0.1)
+        w.e.GossipFrame:SetAlpha(0)
+        w.ns._lastProcessingTime = w.now
+        w:Wait(0.95)
+        Check("still hidden while the server may answer, phase " .. phase, w.e.GossipFrame.alpha, 0)
+        w:Wait(0.6)
+        Check("shown soon after, phase " .. phase, w.e.GossipFrame.alpha, 1)
+    end
+end
+do  -- unreadable gossip lists must not cost us the recovery
+    local w = World()
+    w.timers = {}
+    w.safety.RebuildLists = function() error("bad saved list") end
+    pcall(w.safety.Initialize)
+    Check("the periodic recovery is armed first", w.timers[1] ~= nil and w.timers[1].every, 0.5)
+end
+do  -- the popup frames gone after a game update: the game's own answer is used
+    local w = World()
+    local shown = true
+    w.e.StaticPopup1, w.e.StaticPopup_Visible = nil, function() end
+    w.e.StaticPopup_IsAnyDialogShown = function() return shown end
+    w:Panel("QUEST_DETAIL", 1)
+    w:Wait(1)
+    Check("nothing is accepted behind a popup", w.did.accept, 0)
+    shown = false
+    w:Wait(1)
+    Check("...and it carries on once it closes", w.did.accept, 1)
+end
+do  -- a menu function gone after a game update: the rest of the setup still runs
+    local w = World()
+    local events = 0
+    w.e.hooksecurefunc = function(where, name, fn) if fn then assert(where[name], "no such function: " .. name) end end
+    w.ns.Core.RegisterEvent = function() events = events + 1 end
+    w.ns._gossipPromptHooked = nil
+    w.e.C_GossipInfo.SelectOption, w.e.C_GossipInfo.SelectOptionByIndex = nil, nil
+    Check("setup survives", pcall(w.services.Initialize), true)
+    Check("open service windows are still noticed", events > 0, true)
+end
+
 assert(#failures == 0, #failures .. " failed: " .. table.concat(failures, " | "))
 print("PASS: steps survive target changes, popups, slow follow-ups, late list changes and tracker popups")

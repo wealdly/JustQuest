@@ -182,6 +182,7 @@ read_globals = {
   "ShowQuestOffer",
   "StaticPopup_Hide",
   "hooksecurefunc",
+  "StaticPopup_IsAnyDialogShown",
   "StaticPopup_Show",
   "StaticPopup_Visible",
   "TooltipUtil",
