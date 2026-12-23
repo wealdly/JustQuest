@@ -236,7 +236,7 @@ local function CreateInstanceOptions()
                 fontSize = "medium",
                 name = "Automation for instanced content, where a pop-up choice can be worth answering for you.\n\n" ..
                        "Everywhere else in JustQuest a choice is always left to you. These are the exceptions you can opt into - and they stay off until you do.\n\n" ..
-                       WARN .. "Anything the game asks you to confirm, and any choice it marks as requiring a selection, is still always handed back.|r",
+                       WARN .. "Anything the game asks you to confirm is still always handed back.|r",
             },
 
             quickExit = {
@@ -321,7 +321,7 @@ local function CreateInstanceOptions()
                         order = 1,
                         fontSize = "medium",
                         name = "Anima powers are a real choice, but a repetitive one with a knowable answer - so JustQuest can answer it from a curated list of which powers are worth taking and which are traps.\n\n" ..
-                               WARN .. "When nothing on offer is worth taking, the choice goes back to you rather than defaulting to whatever came first.|r",
+                               WARN .. "When nothing on offer is safe to take, the choice goes back to you.|r",
                     },
 
                     powers = {
@@ -361,7 +361,7 @@ local function CreateInstanceOptions()
                                 type = "toggle",
                                 name = "Reroll A Bad Offering",
                                 desc = "Spend one of your rerolls when nothing on offer is worth taking.\n\n" ..
-                                       WARN .. "Rerolls are limited. Left off, a bad offering is handed back to you instead.|r",
+                                       WARN .. "Rerolls are limited. Left off, the best safe power is taken; the choice comes back to you only when none is safe.|r",
                                 width = "full",
                                 order = 4,
                                 disabled = Off("torghast", "autoSelectPower"),
@@ -395,6 +395,17 @@ local function CreateInstanceOptions()
             },
         },
     }
+end
+
+local function BlockedLabel(questID)
+    return string.format("%s (ID: %d)", C_QuestLog and C_QuestLog.GetTitleForQuestID(questID) or "Unknown", questID)
+end
+
+local function CurrencyLabel(questID, entry)
+    local title = (type(entry) == "table" and entry.title)
+        or (C_QuestLog and C_QuestLog.GetTitleForQuestID(questID))
+        or "Quest " .. questID
+    return string.format("%s (ID: %d)", title, questID)
 end
 
 local function CreateQuestOptions()
@@ -558,8 +569,7 @@ local function CreateQuestOptions()
                             local values = {}
                             local blocked = Config.GetQuestBlacklist()
                             for questID, _ in pairs(blocked) do
-                                local questTitle = C_QuestLog and C_QuestLog.GetTitleForQuestID(questID) or "Unknown"
-                                values[questID] = string.format("%s (ID: %d)", questTitle, questID)
+                                values[questID] = BlockedLabel(questID)
                             end
                             return values
                         end,
@@ -586,8 +596,7 @@ local function CreateQuestOptions()
 
                             local s = string.format(EM .. "Blocked quests (%d):|r\n", count)
                             for questID, _ in pairs(blocked) do
-                                local questTitle = C_QuestLog and C_QuestLog.GetTitleForQuestID(questID) or "Unknown"
-                                s = s .. string.format("• %s (ID: %d)\n", questTitle, questID)
+                                s = s .. "• " .. BlockedLabel(questID) .. "\n"
                             end
                             return s
                         end,
@@ -603,7 +612,7 @@ local function CreateQuestOptions()
                     info = {
                         type = "description",
                         name = "Quests here are allowed to auto-spend currencies " ..
-                               "without prompting. Use " .. GOOD .. "Always Allow|r in the confirmation popup to add entries.\n" ..
+                               "without prompting. Use " .. GOOD .. "Always Turn In|r in the confirmation popup (repeatable quests) to add entries.\n" ..
                                "Select a quest below to remove it.",
                         order = 1,
                         fontSize = "medium",
@@ -616,10 +625,7 @@ local function CreateQuestOptions()
                             local values = {}
                             local whitelist = Config.GetCurrencyQuestWhitelist()
                             for questID, entry in pairs(whitelist) do
-                                local title = (type(entry) == "table" and entry.title) or
-                                              (C_QuestLog and C_QuestLog.GetTitleForQuestID(questID)) or
-                                              "Quest " .. questID
-                                values[questID] = string.format("%s (ID: %d)", title, questID)
+                                values[questID] = CurrencyLabel(questID, entry)
                             end
                             return values
                         end,
@@ -641,20 +647,14 @@ local function CreateQuestOptions()
                             for _ in pairs(whitelist) do count = count + 1 end
 
                             if count == 0 then
-                                return MUTED .. "Quests you Always Allow appear here.|r"
+                                return MUTED .. "Quests you set to Always Turn In appear here.|r"
                             end
 
                             local s = string.format(EM .. "Whitelisted quests (%d):|r\n", count)
                             for questID, entry in pairs(whitelist) do
-                                local title = (type(entry) == "table" and entry.title) or
-                                              (C_QuestLog and C_QuestLog.GetTitleForQuestID(questID)) or
-                                              "Quest " .. questID
                                 local currencies = (type(entry) == "table" and entry.currencies) or ""
-                                if currencies ~= "" then
-                                    s = s .. string.format("• %s (ID: %d) - %s\n", title, questID, currencies)
-                                else
-                                    s = s .. string.format("• %s (ID: %d)\n", title, questID)
-                                end
+                                if currencies ~= "" then currencies = " - " .. currencies end
+                                s = s .. "• " .. CurrencyLabel(questID, entry) .. currencies .. "\n"
                             end
                             return s
                         end,
@@ -1036,9 +1036,10 @@ end
 -- With Show Advanced Settings off (account-wide, off by default) only the controls named in
 -- BASIC show; every other control, a new one included, is advanced until it is listed here.
 -- Tiers only hide: nothing moves and no saved value changes. Notes follow the controls
--- beside them. Profiles are added after ApplyTiers, so they are untiered. Paths are option keys from the page down.
+-- beside them. Profiles are added after ApplyTiers, so they are untiered. Paths are option keys from the root.
 local BASIC = {}
 for _, path in ipairs({
+    "showAdvanced",
     "general.coreSettings.enabled", "general.coreSettings.automationToggle",
     "general.coreSettings.skipCinematics",
     "general.automation.autoReward", "general.automation.aggressive",
@@ -1060,64 +1061,24 @@ local function HideUnlessAdvanced(node)
     end
 end
 
-local function AllHidden(controls, info, ...)
-    for _, c in ipairs(controls) do
-        local h = c.hidden
-        if type(h) == "function" then h = h(info, ...) end
-        if not h then return false end
-    end
-    return true
-end
-
--- A basic group or a plain note can still be left with nothing to show when the controls'
--- own rules hide every basic control it holds. With the switch off it then hides too,
--- instead of showing an empty box or a stray line. A note with its own hidden rule already
--- decides for itself.
-local function HideWhenEmpty(node, controls)
-    if #controls == 0 then return end
-    local own = node.hidden
-    if node.type ~= "group" and own ~= nil then return end
-    node.hidden = function(info, ...)
-        if not ShowingAdvanced() and AllHidden(controls, info, ...) then return true end
-        if type(own) == "function" then return own(info, ...) end
-        return own
-    end
-end
-
--- Marks every node under args basic or not and wraps the hidden of each that is not.
--- Returns whether any control under args is basic, and those basic controls.
-local function Tier(args, prefix)
-    local basic, owned, controls = {}, {}, {}
-    local anyBasic = false
-    -- Controls and groups first: their tier is their own.
-    for k, node in pairs(args) do
+-- Hides every control not in BASIC and every group (a page's tab included) without a basic one;
+-- notes follow the controls beside them. Returns whether anything under args is basic.
+local function ApplyTiers(args, prefix)
+    local basic, anyBasic = {}, false
+    for key, node in pairs(args) do
         if node.type == "group" then
-            basic[k], owned[k] = Tier(node.args, prefix .. k .. ".")
-        elseif node.type ~= "description" then
-            basic[k] = BASIC[prefix .. k] == true
-            owned[k] = basic[k] and { node } or {}
+            basic[key] = ApplyTiers(node.args, prefix .. key .. ".")
+        else
+            basic[key] = BASIC[prefix .. key] == true
         end
-        if basic[k] then anyBasic = true end
-        for _, control in ipairs(owned[k] or {}) do controls[#controls + 1] = control end
+        anyBasic = anyBasic or basic[key]
     end
-    for k, node in pairs(args) do
-        if basic[k] == nil then  -- a note: it follows the controls on its level
-            HideWhenEmpty(node, controls)
-            if not anyBasic then HideUnlessAdvanced(node) end
-        elseif not basic[k] then
-            HideUnlessAdvanced(node)
-        elseif node.type == "group" then
-            HideWhenEmpty(node, owned[k])
-        end
+    for key, node in pairs(args) do
+        local show = basic[key]
+        if node.type == "description" then show = anyBasic end
+        if not show then HideUnlessAdvanced(node) end
     end
-    return anyBasic, controls
-end
-
--- A page with no basic control hides entirely (its tab is not drawn).
-local function ApplyTiers(pages)
-    for page, node in pairs(pages) do
-        if node.args and not Tier(node.args, page .. ".") then HideUnlessAdvanced(node) end
-    end
+    return anyBasic
 end
 
 -- ============================================================
@@ -1157,7 +1118,7 @@ local function BuildOptionsTable()
             advanced = CreateAdvancedOptions(),
         },
     }
-    ApplyTiers(options.args)
+    ApplyTiers(options.args, "")
     
     -- Add profiles if AceDB is available
     local db = Config.GetDatabase()

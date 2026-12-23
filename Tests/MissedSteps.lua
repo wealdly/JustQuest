@@ -1775,5 +1775,49 @@ do  -- a menu function gone after a game update: the rest of the setup still run
     Check("open service windows are still noticed", events > 0, true)
 end
 
+do  -- an error in a timer reaches the player's error handler, and a repeating timer survives it
+    local w = World()
+    local reports, runs = {}, 0
+    w.services.Debug = function() end  -- the harness's own check for these errors
+    w.reportError = function(err) reports[#reports + 1] = tostring(err) end
+    w.services.ScheduleOnce("broken_once", 0.1, function() error("once broke") end)
+    w.services.ScheduleRepeating("broken_repeat", 0.1, function() runs = runs + 1 if runs == 1 then error("repeat broke") end end)
+    w:Wait(0.55)
+    local all = table.concat(reports, "|")
+    Check("a one-shot timer's error is reported", all:find("once broke", 1, true) ~= nil, true)
+    Check("a repeating timer's error is reported", all:find("repeat broke", 1, true) ~= nil, true)
+    Check("...each once", #reports, 2)
+    Check("...and it keeps running", runs > 1, true)
+end
+do  -- a quest accepted in combat still asks for a bag scan, which reruns after the fight
+    local w = World()
+    local scans = 0
+    w.ns.Core.RegisterModule("ContainerEngine", { OnBagUpdateDelayed = function() scans = scans + 1 end })
+    w.e.InCombatLockdown = function() return true end
+    w.safety.BeginProcessing("processing")
+    w.safety.EndProcessing("quest_accept_action_complete")
+    w:Wait(3)
+    Check("the scan is asked for in combat too", scans, 1)
+end
+do  -- a damaged saved whitelist entry must not leave the blacklist empty
+    local w = World()
+    w.config.gossip.whitelist = { "ok", 5 }
+    pcall(w.safety.RebuildLists)
+    Check("the blacklist still stops a portal", w.safety.IsBlacklisted({ name = "Portal to Stormwind" }), true)
+end
+do  -- a tracker popup of a kind we don't know keeps its button
+    local w = World()
+    local removed = 0
+    w.e.RemoveAutoQuestPopUp = function() removed = removed + 1 end
+    w.popups = { { 77, "SOMETHING_NEW" } }
+    w:Fire("QUEST_LOG_UPDATE")
+    w:Wait(3)
+    Check("an unknown tracker popup is not removed", removed, 0)
+    w.popups = { { 78, "OFFER" } }
+    w:Fire("QUEST_LOG_UPDATE")
+    w:Wait(3)
+    Check("an offer still is", removed > 0, true)
+end
+
 assert(#failures == 0, #failures .. " failed: " .. table.concat(failures, " | "))
 print("PASS: steps survive target changes, popups, slow follow-ups, late list changes and tracker popups")

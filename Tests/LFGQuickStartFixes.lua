@@ -46,7 +46,10 @@ local function Context(opts)
     e.CreateFrame = function(_, name)
         local f = NewFrame(name)
         table.insert(c.frames, f)
-        if name == "JustQuestQuickExitButton" then c.button = f end
+        if name == "JustQuestQuickExitButton" then
+            c.button = f
+            f.GetCenter = function() if c.center then return c.center[1], c.center[2] end end
+        end
         return f
     end
     e.InCombatLockdown = function() return c.combat end
@@ -105,13 +108,15 @@ local function Context(opts)
         Get = function(section, key) return store[tostring(section) .. "." .. key] end,
         Set = function(section, key, v) store[tostring(section) .. "." .. key] = v end,
     }
-    store["lfgQuickExit.positionInitialized"] = true
+    store["lfgQuickExit.positionInitialized"] = not opts.unplaced or nil
+    c.store = store
 
     local module
     local ns = { Core = {
         RegisterModule = function(_, m) module = m end,
         RegisterEvent = function(frame, event) frame:RegisterEvent(event) return true end,
         GetModule = function(n) return (n == "Services" and services) or (n == "Config" and config) or nil end,
+        ModuleGetter = function(n) return function() return n == "Config" and config or nil end end,
     } }
     local chunk = assert(loadfile(root .. "\\Interface\\LFGQuickStart.lua"))
     setfenv(chunk, e)
@@ -259,6 +264,18 @@ Test("unfinished delve stops with a message and opens no leave path", function()
     assert(c.left == 0, "the party was left")
     local said = table.concat(printed, "\n")
     assert(said:find("Finish the delve or use your hearthstone to leave.", 1, true), "no message: " .. said)
+end)
+
+Test("the first placement is retried until the button has a position", function()
+    local c = Context({ unplaced = true })
+    c.env.UIParent.GetWidth = function() return 1000 end
+    c.env.UIParent.GetHeight = function() return 600 end
+    local flag = "lfgQuickExit.positionInitialized"
+    assert(c.store[flag] == nil, "marked as placed with no position to save")
+    c.center = { 700, 200 }
+    c:Fire("GROUP_ROSTER_UPDATE")
+    assert(c.store["lfgQuickExit.buttonX"] == 200 and c.store["lfgQuickExit.buttonY"] == -100, "the position is not saved")
+    assert(c.store[flag] == true, "the button is not marked as placed")
 end)
 
 print(string.format("%d LFG quick-exit tests passed", count))

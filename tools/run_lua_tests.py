@@ -27,12 +27,17 @@ def main():
     os.chdir(ROOT)
     failures = 0
     for test in sorted(glob.glob(os.path.join("Tests", "*.lua"))):
-        run = lua51.LuaRuntime().eval("function(path, ...) return assert(loadfile(path))(...) end")
+        lua, printed = lua51.LuaRuntime(), []
+        lua.globals().print = lambda *args, out=printed: out.append("\t".join(map(str, args)))
+        run = lua.eval("function(path, ...) return assert(loadfile(path))(...) end")
         try:
             run(test, ROOT)
             print(f"PASS {test}")
         except Exception as err:  # noqa: BLE001 - report every Lua error
             failures += 1
+            for line in printed:
+                if not line.startswith("PASS"):
+                    print(f"    {line}")
             print(f"FAIL {test}: {first_line(err)}")
     for check in sorted(glob.glob(os.path.join("tools", "*_check.py"))):
         done = subprocess.run([sys.executable, check], capture_output=True, text=True)

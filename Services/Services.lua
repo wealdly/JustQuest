@@ -24,6 +24,7 @@ function Services.ScheduleOnce(key, delay, fn)
         local ok, err = pcall(fn)
         if not ok then
             Services.Debug("Timer", "ScheduleOnce error: " .. tostring(err))
+            geterrorhandler()(err)
         end
     end, math.max(0, tonumber(delay) or 0))
     
@@ -82,6 +83,7 @@ function Services.ScheduleRepeating(key, interval, fn)
         local ok, err = pcall(fn)
         if not ok then
             Services.Debug("Timer", "ScheduleRepeating error: " .. tostring(err))
+            geterrorhandler()(err)
         end
     end, math.max(0.1, tonumber(interval) or 1))
     
@@ -106,13 +108,6 @@ end
 -- Some values are secret while an addon is involved: they can't be compared, joined or saved.
 function Services.IsSecret(value)
     return issecretvalue and issecretvalue(value) or false
-end
-
-function Services.GetEnumValue(enumName, key)
-    if type(enumName) ~= "string" or not Enum then return nil end
-    local e = Enum[enumName]
-    if not e then return nil end
-    return e[key]
 end
 
 -- ============================================================

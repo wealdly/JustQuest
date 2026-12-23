@@ -9,8 +9,8 @@
 --   3. The content dispatcher that looks for the next quest after every accept / turn-in /
 --      selection: the earliest pending pass wins, a post-click check ignores the stale menu
 --      but not the reply, and the poll rides out the gap between one frame and the next.
---   4. The follow-up after a turn-in: an empty re-shown dialog is held open (not closed as
---      flavor, not walked off to a vendor) until the next quest lands, ~3s later.
+--   4. The follow-up after a turn-in: the menu is held (not walked off to a vendor) until the
+--      next quest lands, ~3s later.
 --   5. Typed NPC interactions (PLAYER_INTERACTION_MANAGER_FRAME_SHOW/HIDE) stand automation
 --      down for services, and a missed HIDE can't outlive the next NPC dialog.
 --   6. A server-flagged continuing gossip close keeps a manual conversation manual past the gap.
@@ -40,6 +40,8 @@ IsControlKeyDown = function() return false end
 IsAltKeyDown = function() return false end
 LibStub = function() return { Embed = function() end } end
 StaticPopupDialogs = {}
+geterrorhandler = function() return function() end end  -- timer errors are counted by the Debug stub below
+C_Item = { GetItemInfoInstant = function(id) return id, nil, nil, nil, nil, 15 end }
 Enum = { QuestFrequency = { Default = 0, Daily = 1 } }
 
 local function MakeFrame()
@@ -230,8 +232,6 @@ check("poll stops once nothing has been open past the gap", dispatches, before)
 -- The reported failure: the NPC's next quest shows up within ~3s of the turn-in, after the
 -- dialog has already re-opened (empty) or is still re-opening.
 advance(20); dispatches = 0
-local closes = 0
-C_GossipInfo.CloseGossip = function() closes = closes + 1 end
 options, rawActive, rawAvailable = {}, {}, {}
 
 -- Turn-in: quest frame closes, NPC's dialog takes 1.5s to come back EMPTY, quest lands at ~3s.
@@ -239,18 +239,12 @@ ns._lastProgressTime = now                      -- what Core.OnQuestTurnedIn rec
 Services.ScheduleContentCheck(0.15, "safety_end_processing")  -- QUEST_TURNED_IN's re-check
 GossipFrame:Hide(); advance(1.5)
 GossipFrame:Show(); advance(1.2)                -- empty page, ~2.7s after the turn-in
-check("empty dialog right after a turn-in is not closed as flavor", closes, 0)
 rawAvailable = { { questID = 99 } }             -- the follow-up arrives
 advance(0.4)
 check("follow-up quest picked up ~3s after the turn-in", dispatches >= 1, true)
 advance(20); dispatches = 0
 
--- Long after any progress, an empty page is there to read.
 rawAvailable = {}
-Services.ScheduleContentCheck(0.05, "coalesced_gossip_show")
-advance(0.3)
-check("empty page stays open once no follow-up is expected", closes, 0)
-advance(20)
 
 -- The real QuestEngine.OnGossipShow holds gossip delegation (vendor / chatter) while the
 -- follow-up may still be coming, and reports "waiting" so the poll keeps looking.

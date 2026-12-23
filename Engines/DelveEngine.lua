@@ -284,7 +284,7 @@ end
 
 -- Returns nil for a BLOCKED power (a trap, never take it) plus a reason, otherwise a 0-100
 -- score. nil and 0 are deliberately different answers: 0 means "we don't know what this is",
--- which is recoverable by rerolling or handing back; nil means "we know, and it's harmful".
+-- which can be rerolled if allowed and may still be taken; nil means "we know, and it's harmful".
 local function ScoreOption(option, mode)
     local db, bands, scores, otherScores = ModeData(mode)
 
@@ -364,8 +364,8 @@ local function ScoreOption(option, mode)
     end
 
     -- Nothing recognised it. Fall back to what the server itself says about the power - its
-    -- quality tier, adjusted by its type - rather than 0, which would hand back roughly three
-    -- quarters of all powers. Both signals come free in the payload.
+    -- quality tier, adjusted by its type - rather than 0, which would leave most
+    -- powers tied. Both signals come free in the payload.
     local byRarity = option.rarity and db.RARITY_SCORE[option.rarity]
     if byRarity then
         local kind = option.typeArtID and db.POWER_TYPE[option.typeArtID]
@@ -439,7 +439,7 @@ end
 -- What does hold: the POWER we chose. If the spellID we aimed at is no longer among the offered
 -- options, the server moved on - whether that is our send landing or the offer advancing, there
 -- is nothing left to retry at. That plus "no choice on screen" covers every observed case.
-local pendingSend = nil   -- { choiceID, buttonID, spellID, label, attempts }
+local pendingSend = nil   -- { choiceID, buttonID, spellID, label, kind, attempts }
 local SEND_RETRY_DELAY, SEND_MAX_ATTEMPTS = 0.4, 3
 -- Bumped on every PLAYER_CHOICE_UPDATE. A retry only re-sends against the offering it was
 -- scored on: buttonID is a per-offering slot, so after an update it may name another power.
@@ -491,14 +491,18 @@ local function CloseChoiceWindow()
     if InCombatLockdown() then f:Hide() else pcall(HideUIPanel, f) end
 end
 
-local SendChoiceResponse
-SendChoiceResponse = function(choiceID, buttonID, spellID, label, kind)
+local function ReportTaken()
+    Debug(("%s: %s"):format(pendingSend.kind, pendingSend.label or "taken"))
+    pendingSend = nil
+end
+
+local function SendChoiceResponse(choiceID, buttonID, spellID, label, kind)
     -- choiceID is used only to keep the attempt count scoped to one send chain - never as the
     -- acknowledgement, since it repeats across offerings.
     local sameChain = pendingSend and pendingSend.choiceID == choiceID
     local attempts = (sameChain and pendingSend.attempts or 0) + 1
     pendingSend = { choiceID = choiceID, buttonID = buttonID, spellID = spellID,
-                    label = label, kind = kind or "Anima power", attempts = attempts }
+                    label = label, kind = kind, attempts = attempts }
 
     lastChoiceID, answeredChoice = choiceID, true
     JustQuest._lastProcessingTime = GetTime()
@@ -543,17 +547,14 @@ SendChoiceResponse = function(choiceID, buttonID, spellID, label, kind)
         end
 
         if not open then
-            Debug(("%s: %s"):format(pendingSend.kind or "Anima power", pendingSend.label or "taken"))
-            pendingSend = nil
+            ReportTaken()
             return RestorePowerFrame()
         end
 
         if pendingSend.spellID and not stillOffered then
             -- The offer moved on. Either our response landed, or the next power replaced it - 
             -- both mean there is nothing left to retry at.
-            Debug(("%s: %s"):format(pendingSend.kind or "Anima power", pendingSend.label or "taken"))
-            pendingSend = nil
-            return
+            return ReportTaken()
         end
 
         if choiceGen ~= gen then
@@ -722,9 +723,7 @@ local function DumpFrame()
     print(("  |cffffcc00frame:|r shown=%s alpha=%s kit=%s"):format(
         tf(g(f.IsShown, f)), tf(g(f.GetAlpha, f)), tostring(rawget(f, "uiTextureKit"))))
 
-    -- GetChildren returns MANY values. Capturing it as `local ok, v = pcall(...)` keeps only
-    -- the first child, which is why the first version of this walk reported "nothing found"
-    -- against a window that plainly had two options on it. Pack the whole vararg.
+    -- GetChildren returns many values; pack them all, or pcall keeps only the first child.
     local function childrenOf(node)
         local ok, kids = pcall(function() return { node:GetChildren() } end)
         return ok and kids or {}
@@ -887,8 +886,7 @@ end
 --   "no-window"  nothing on screen; nothing is arriving, so don't poll
 --   "stale"      a window is up but nothing awaits an answer (the choice you just took)
 --   "not-ready"  a window is up, a choice IS pending, the data hasn't landed yet - poll
--- One place decides; callers just report. The three cases were previously decided here and
--- re-decided by the caller, which is how they drift apart.
+-- One place decides; callers just report.
 local function CurrentChoiceInfo()
     local ok, info = pcall(C_PlayerChoice.GetCurrentPlayerChoiceInfo)
     if ok and info and info.options and info.options[1] then return info, "api" end
@@ -918,9 +916,6 @@ local function AcceptPower()
         return RestorePowerFrame()
     end
 
-    -- Reads the API, then falls back to the payload Blizzard cached on the frame. See
-    -- CurrentChoiceInfo: a populated window whose data the API would not return was leaving a
-    -- real choice sitting unanswered.
     local info, source = CurrentChoiceInfo()
     if not info then
         -- Only "not-ready" is worth waiting on. PLAYER_CHOICE_UPDATE also fires while a choice
@@ -1075,10 +1070,7 @@ function DelveEngine.OnPlayerChoiceClose()
     -- This event IS the acknowledgement for a response we sent: the window only closes because
     -- the server took the answer (keepOpenAfterChoice is false on these). Report success here
     -- rather than at send time, so the message can never describe a power we failed to take.
-    if pendingSend then
-        Debug(("%s: %s"):format(pendingSend.kind or "Anima power", pendingSend.label or "taken"))
-        pendingSend = nil
-    end
+    if pendingSend then ReportTaken() end
     infoPolls = 0
     local services = GetServices()
     if services and services.CancelScheduled then

@@ -24,6 +24,8 @@ local function Context()
     e.BACKPACK_CONTAINER = 0
     e.LOCKED = "Locked"
     e.SlashCmdList = {}
+    c.reported = {}
+    e.geterrorhandler = function() return function(err) table.insert(c.reported, tostring(err)) end end
     e.wipe = function(t) for key in pairs(t) do t[key] = nil end return t end
     e.GetTime = function() return c.now end
     e.InCombatLockdown = function() return c.combat end
@@ -281,7 +283,7 @@ do
     Equal(c.engine.QuestLootSource(), "unavailable")
 end
 
--- An error in a scan is logged, and the next scan runs.
+-- An error in a scan is logged and reported, and the next scan runs.
 do
     local c = Context()
     c:BagItem(55, { classID = 15 })
@@ -289,6 +291,7 @@ do
     c.modules.Services.ValidateAutomationPreconditions = function() error("scan broke") end
     c.engine.OnBagUpdateDelayed()
     assert(table.concat(c.logs, "\n"):find("scan broke", 1, true), "the scan error is logged")
+    assert(table.concat(c.reported, "\n"):find("scan broke", 1, true), "the player's error handler gets it too")
     c.modules.Services.ValidateAutomationPreconditions = valid
     c.engine.OnBagUpdateDelayed()
     Equal(c.attempts[1], 55)

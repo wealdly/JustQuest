@@ -609,9 +609,7 @@ end
 
 -- detail (optional): a few words on why, shown after the halt text ("unvalued effect").
 function RewardEngine.HaltForManualSelection(reason, detail)
-    -- Release the processing guard: the money/trivial/simple halt paths return
-    -- through here without otherwise clearing it, which would block the next
-    -- quest's reward auto-selection until a later QUEST_TURNED_IN reset it.
+    -- Release the guard: several halt paths return through here without clearing it.
     processingReward = false
     if reason ~= "bags_full" then heldForRoom = nil end
 
@@ -982,7 +980,7 @@ function RewardEngine.SelectSmartChoice(choices)
     end
     
     -- PRIORITY 2: Halt for significant items (BoE or warbound-until-equipped at or above your
-    -- item level; legendary+)
+    -- item level)
     if #significantChoices > 0 then
         Debug(#significantChoices .. " significant choice(s) detected - halting for manual selection")
         return nil
@@ -1040,9 +1038,7 @@ function RewardEngine.SelectSmartChoice(choices)
     end
     if not bestChoice then return nil, "no_comparable_reward_value" end
 
-    local gameData = GetGameData()
-    local priceStr = gameData and gameData.FormatMoney(bestValue) or (bestValue .. " copper")
-    Debug("Best vendor value: " .. (bestChoice.name or "?") .. " (" .. priceStr .. ")")
+    Debug("Best vendor value: " .. (bestChoice.name or "?") .. " (" .. bestValue .. " copper)")
 
     return bestChoice.index
 end
@@ -1059,10 +1055,7 @@ local function FormatRewardChoice(choice)
     end
     
     if choice.vendorPrice and choice.vendorPrice > 0 then
-        local gameData = GetGameData() 
-        if gameData then
-            result = result .. " [" .. gameData.FormatMoney(choice.vendorPrice) .. "]"
-        end
+        result = result .. " [" .. choice.vendorPrice .. " copper]"
     end
     
     return result
@@ -1118,10 +1111,6 @@ function RewardEngine.LogRewardAnalysis(choices)
 end
 
 function RewardEngine.GetRecommendedChoice(numChoices)
-    if numChoices <= 1 then
-        return numChoices == 1 and 1 or nil
-    end
-    
     local choices = RewardEngine.AnalyzeRewardChoices(numChoices)
     RewardEngine.LogRewardAnalysis(choices)
     return RewardEngine.SelectSmartChoice(choices)

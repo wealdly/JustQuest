@@ -18,15 +18,7 @@ local DEFAULTS = JustQuest.Constants.DEFAULTS
 
 local function Debug(msg)
     local services = JustQuest.Core.GetModule("Services")
-    if services then
-        services.Debug("Config", msg)
-        return
-    end
-    
-    -- Fallback before Services loads
-    if Config.Get(nil, "debugMode") then
-        print("|cff00ccffJQ Config:|r " .. tostring(msg))
-    end
+    if services then services.Debug("Config", msg) end
 end
 
 local function Lookup(profile, module, key)
@@ -108,7 +100,6 @@ function Config.AddGossipWhitelist(text)
     local cleanText = CleanListText(text, "add to whitelist")
     if not cleanText then return false end
     
-    -- Add to whitelist (deduplicate)
     local whitelist = Config.Get("gossip", "whitelist") or {}
     for i=1,#whitelist do 
         if whitelist[i] == cleanText then 
@@ -560,7 +551,7 @@ function Config.InspectCurrentFrame()
     -- Gossip Information
     if C_GossipInfo then
         local forceGossip = safeCall(C_GossipInfo.ForceGossip)
-        print("|cffffcc00ForceGossip:|r " .. (forceGossip and "|cffff0000YES|r (manual interaction required)" or "|cff00ff00NO|r"))
+        print("|cffffcc00ForceGossip:|r " .. (forceGossip and "|cffff0000YES|r" or "|cff00ff00NO|r"))
         
         local availQuests = safeCall(C_GossipInfo.GetAvailableQuests) or {}
         local activeQuests = safeCall(C_GossipInfo.GetActiveQuests) or {}
@@ -599,7 +590,7 @@ function Config.InspectCurrentFrame()
                 local menu = gossipEngine.ExplainMenu()
                 local notes = {}
                 if menu.concluded then notes[#notes + 1] = "|cffffcc00conversation already dead-ended (chatter probe retired; services still run)|r" end
-                if menu.forceGossip then notes[#notes + 1] = "|cffff6666ForceGossip — the server wants this shown, nothing auto-selects|r" end
+                if menu.forceGossip then notes[#notes + 1] = "|cffff6666ForceGossip — the server wants this shown; with several options only a whitelisted one is taken|r" end
                 if menu.groupedInstance then notes[#notes + 1] = "|cffffcc00grouped inside an instance (chatter probe stood down — a dialog option here can start an encounter; services and quests still run)|r" end
                 print("|cffffcc00Menu state:|r chain depth " .. tostring(menu.chainDepth)
                       .. (#notes > 0 and ("\n    " .. table.concat(notes, "\n    ")) or " |cff888888(clear)|r"))
@@ -744,7 +735,6 @@ local function HandleSlashCommand(msg)
     local cmd, rest = strsplit(" ", msg, 2)
     cmd = cmd and cmd:lower() or ""
 
-    -- No argument opens the options panel
     if cmd == "" then
         Config.ShowConfig()
         return
@@ -784,7 +774,7 @@ local function HandleSlashCommand(msg)
         end
         print("")
         print("|cffffcc00Container Management:|r")
-        print("  Easiest: in the settings, click an Add box, then |cff00ff00Shift-Click|r a container in your bags")
+        print("  Easiest: in the settings, tick Show Advanced Settings, open Containers, click an Add box, then |cff00ff00Shift-Click|r a container in your bags")
         line("/jq container add <item or ID>", "Add to whitelist")
         line("/jq container remove <item or ID>", "Remove from whitelist")
         line("/jq container block <item or ID>", "Add to blacklist")
@@ -795,7 +785,6 @@ local function HandleSlashCommand(msg)
         return
     end
     
-    -- Toggle addon on/off
     if cmd == "toggle" then
         local current = Config.Get(nil, "enabled")
         Config.Set(nil, "enabled", not current)
@@ -809,13 +798,11 @@ local function HandleSlashCommand(msg)
         return
     end
     
-    -- Open config panel
     if cmd == "config" or cmd == "settings" or cmd == "options" then
         Config.ShowConfig()
         return
     end
     
-    -- Show quick status
     if cmd == "status" then
         local enabled = Config.Get(nil, "enabled")
         local questEnabled = Config.Get("quest", "enabled")
@@ -840,7 +827,6 @@ local function HandleSlashCommand(msg)
         return
     end
     
-    -- Inspect current NPC/quest frame
     if cmd == "inspect" then
         Config.InspectCurrentFrame()
         return
@@ -862,7 +848,6 @@ local function HandleSlashCommand(msg)
         return
     end
 
-    -- Debug toggle
     if cmd == "debug" then
         -- One message for every way in, so the bare toggle also says the setting is saved.
         local function setDebug(on)
@@ -882,7 +867,7 @@ local function HandleSlashCommand(msg)
         elseif mode == "off" or mode == "0" or mode == "false" or mode == "disable" then
             setDebug(false)
         else
-            print("|cffff6666Usage:|r /jq debug <on|off>")
+            print("|cffff6666Usage:|r /jq debug [on||off]")
         end
         return
     end
@@ -979,7 +964,7 @@ local function HandleSlashCommand(msg)
     -- Container management
     if cmd == "container" or cmd == "c" then
         if not rest then
-            print("|cffffaa00Tip:|r Open config (|cff00ff00/jq config|r), click 'Add Item ID', then Shift-Click containers!")
+            print("|cffffaa00Tip:|r Open config (|cff00ff00/jq config|r), tick Show Advanced Settings, then on the Containers tab click an Add box and Shift-Click a container!")
             print("|cff888888Or use:|r /jq c list")
             return
         end
@@ -1018,7 +1003,6 @@ local function HandleSlashCommand(msg)
             return
         end
         
-        -- Get item name for better feedback
         local itemName = C_Item.GetItemNameByID(itemID)
         local displayName = itemName and ("|cff00ccff[" .. itemName .. "]|r") or ("Item " .. itemID)
         
@@ -1048,12 +1032,11 @@ local function HandleSlashCommand(msg)
             end
         else
             print("|cffff6666Error:|r Unknown command '" .. subCmd .. "'")
-            print("|cffffaa00Tip:|r Open config (|cff00ff00/jq config|r), then Shift-Click containers!")
+            print("|cffffaa00Tip:|r Open config (|cff00ff00/jq config|r), tick Show Advanced Settings, then on the Containers tab click an Add box and Shift-Click a container!")
         end
         return
     end
     
-    -- Unknown command
     print("|cffff6666JustQuest:|r Unknown command '|cffffaa00" .. cmd .. "|r'")
     print("|cff888888Type|r |cff00ff00/jq help|r |cff888888for available commands|r")
 end
@@ -1067,7 +1050,6 @@ SlashCmdList["JUSTQUEST"] = HandleSlashCommand
 -- ============================================================
 
 function Config.ShowConfig()
-    -- Try to show UI via ConfigUI module
     local configUI = JustQuest.Core.GetModule("ConfigUI")
     if configUI and configUI.ShowConfig then
         configUI.ShowConfig()
@@ -1113,7 +1095,7 @@ function Config.Initialize()
     if Config.Get(nil, "debugMode") and C_Timer and C_Timer.After then
         C_Timer.After(2, function()
             print("|cff00ccffJustQuest:|r Debug logging is still on from your last session. Type /jq debug off"
-                .. " (or untick Options > Advanced > Debug Mode) to stop the extra chat lines.")
+                .. " (or tick Show Advanced Settings and untick Advanced > Debug Mode) to stop the extra chat lines.")
         end)
     end
 
@@ -1147,7 +1129,6 @@ function Config.Initialize()
     MigrateQuestItems(database.profile)
 end
 
--- Expose the database object for ConfigUI module
 function Config.GetDatabase()
     return dbObj
 end

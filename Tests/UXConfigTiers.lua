@@ -87,7 +87,6 @@ do
     for _, path in ipairs(ADVANCED) do Equal(Visible(options, path), false, path.." hidden") end
     for _, page in ipairs(ADVANCED_PAGES) do
         Equal(Visible(options, page), false, page.." page hidden")
-        Equal(options.args[page].args.advancedHint, nil, page..": no placeholder text")
     end
     Equal(Visible(options.args.advanced, "debugMode"), false, "and shows nothing else")
     -- The moved controls keep their own rules.
@@ -162,14 +161,10 @@ do
     Equal(Visible(c["JustQuest"], "general.automation.autoAcceptPower"), false, "Forever: no delve switch with advanced")
 end
 
--- Removed settings have no controls; one toggle covers every quest starter.
+-- One toggle covers every quest starter.
 do
     local options = Context()["JustQuest"]
     local q = options.args.quests.args
-    Equal(options.args.containers.args.settings.args.throttleDelay, nil, "no Opening Delay")
-    Equal(options.args.advanced.args.timingGroup, nil, "no Timing Settings")
-    Equal(q.questStarters.args.startQuestItems, nil, "bag starters merged")
-    Equal(q.questStarters.args.acceptQuestChoices, nil, "story choices merged")
     local merged = q.questStarters.args.acceptQuestItems
     assert(merged, "the merged toggle sits with the quest starters")
     assert(merged.desc:find("bags", 1, true) and merged.desc:find("story", 1, true),

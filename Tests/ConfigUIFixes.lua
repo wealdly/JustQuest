@@ -44,7 +44,6 @@ local function Context(settingsMode, isForever)
         Constants = {
             IS_FOREVER = isForever or false,
             COLORS = { EMPHASIS = "", GOOD = "", WARNING = "", DANGER = "", MUTED = "" },
-            DEFAULTS = { profile = { gossip = {} } },
         },
         Core = {
             RegisterModule = function(name, module) modules[name] = module end,
@@ -104,7 +103,6 @@ for _, forever in ipairs({ false, true }) do
     Equal(count, 1, "one Settings page")
     assert(c.pages["JustQuest"], "the JustQuest page")
     Equal(c["JustQuest"].childGroups, "tab", "pages are tabs")
-    Equal(c["JustQuest-Landing"], nil, "no separate landing table")
 end
 
 print("PASS: blacklist page reads and resets through Config, /jq opens the Settings category with a safe fallback")

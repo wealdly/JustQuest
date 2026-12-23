@@ -5,7 +5,7 @@
 --
 -- The three invariants that actually matter:
 --   1. BLOCKED returns nil, never 0. They are different answers - 0 means "unrecognised"
---      (recoverable: reroll or hand back), nil means "known to be harmful" (never take).
+--      (reroll, or take it if nothing is better), nil means "known to be harmful" (never take).
 --   2. Penalties win pattern precedence. "cooldown reduced, but you take more damage" must
 --      resolve to blocked, not to the damage score its first clause earns.
 --   3. The two modes are genuinely different value systems, not one list times a constant.
@@ -145,7 +145,7 @@ check("curated beats rarity",  ScoreOption({ spellID = 329580, rarity = 3 }, "no
 check("blocked beats rarity",  ScoreOption({ spellID = 319041, rarity = 3 }, "normal"), nil)
 
 -- === 3c2. Curated in one mode only =================================================
--- 59 entries exist in one score table and not the other. Dropping those to the rarity fallback
+-- Some entries exist in one score table and not the other. Dropping those to the rarity fallback
 -- threw away real judgment for a guess - that guess is what scored a known-good buff 46 and
 -- handed it back. They must be TAKEN, but must not outrank anything judged for the active mode.
 local phantasma = 295067  -- farming 88, no normal entry

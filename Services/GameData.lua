@@ -282,7 +282,7 @@ function GameData.IsSignificantReward(choiceIndex)
         return false 
     end
     
-    local name, _, quality, itemLevel, reqLevel, _, _, _, equipSlot, _, _, _, _, bindType =
+    local name, _, _, itemLevel, reqLevel, _, _, _, equipSlot, _, _, _, _, bindType =
         GetItemInfo(itemLink)
     if not name or not GameData.IsGearSlot(equipSlot) then return false end
 
@@ -311,15 +311,6 @@ function GameData.IsSignificantReward(choiceIndex)
             end
             return true
         end
-    end
-    
-    -- Legendary/Artifact quality — always manual review
-    if quality >= 5 then
-        local services = JustQuest.Core.GetModule("Services")
-        if services then
-            services.Debug("Rewards", string.format("Significant reward: %s (Legendary/Artifact quality %d)", name, quality))
-        end
-        return true
     end
     
     -- Epic (q4) NOT significant — common in modern WoW, ilvl comparison handles upgrades
@@ -381,8 +372,7 @@ end
 -- Everything that stops the player using an item. Required level is checked directly
 -- because it's certain and cheap; the rest — class, armour proficiency, faction,
 -- profession — comes from red tooltip text, which is the game's own verdict and needs no
--- table maintained against it. Anything unexpected degrades to "no requirement failed",
--- so a false "usable" is never worse than the behaviour this replaced.
+-- table maintained against it. Anything unexpected degrades to "no requirement failed".
 function GameData.ItemFailsARequirement(itemLink)
     if not itemLink then return false end
 
@@ -479,31 +469,6 @@ function GameData.CanPlayerUseItem(itemLink)
     -- reads false there. Gear that passed the requirement read above is usable.
     if services.SafeCall(IsEquippableItem, itemLink) then return true end
     return services.SafeCall(IsUsableItem, itemLink) or false
-end
-
--- ============================================================
--- Utility Functions
--- ============================================================
-
-function GameData.FormatMoney(copper)
-    if not copper or copper == 0 then return "0" end
-    
-    local gold = math.floor(copper / 10000)
-    local silver = math.floor((copper % 10000) / 100)
-    copper = copper % 100
-    
-    local result = ""
-    if gold > 0 then
-        result = result .. gold .. "|cffffd700g|r"
-    end
-    if silver > 0 then
-        result = result .. silver .. "|cffc7c7cfs|r"
-    end
-    if copper > 0 or result == "" then
-        result = result .. copper .. "|cffeda55fc|r"
-    end
-    
-    return result
 end
 
 -- ============================================================

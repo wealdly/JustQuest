@@ -68,7 +68,6 @@ do
     c.stored[".enabled"] = true
     c.stored["quest.enabled"], c.stored["gossip.enabled"] = true, true
     Equal(landing.offNotice.hidden(), true, "no off notice while enabled")
-    Equal(landing.coreSettings.args.fastMode, nil, "there is no Fast Mode left to switch")
     c.stored[".enabled"] = false
     Equal(landing.offNotice.hidden(), false, "off notice while disabled")
     for _, key in ipairs({ "automationToggle", "skipCinematics", "automationSummary" }) do

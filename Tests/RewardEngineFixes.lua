@@ -78,7 +78,6 @@ local function Context(forever)
     modules.SafetyEngine = { EndProcessing = function(reason) c.reason = reason end }
     c.data = Load("Services\\GameData.lua")
     c.data.CanPlayerUseItem = function(link) return Item(link).usable ~= false end
-    c.data.FormatMoney = tostring
     c.reward = Load("Engines\\RewardEngine.lua")
     function c:Add(index, options)
         local i = { class = 0, quality = 1, slot = "", price = index * 100 }

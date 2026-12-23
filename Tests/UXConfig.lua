@@ -160,7 +160,6 @@ local function ListServices()
     return {
         Debug = function() end,
         ValidateTextForLists = function(text) return true, text:lower() end,
-        NormalizeListEntry = function(text) return text and text:lower() end,
     }
 end
 local function Count(list, keyword)

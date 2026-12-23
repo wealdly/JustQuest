@@ -26,31 +26,12 @@ local CloseQuickExitWindows
 local SuppressQuickExitWindows
 local RestoreQuickExitWindows
 local SaveQuickExitButtonPosition
--- Forward-declared: defined below but referenced by earlier functions.
-local GetConfigModule
+local GetConfigModule = JustQuest.Core.ModuleGetter("Config")
 local ShowQuickExitResult
 
 local quickExitSavedPVEAlpha
 local quickExitSavedPVEMouseEnabled
 local quickExitPVESuppressed = false
-
-local function IsQuickExitPositionInitialized()
-    local config = GetConfigModule()
-    if not config then
-        return true
-    end
-
-    return config.Get("lfgQuickExit", "positionInitialized") and true or false
-end
-
-local function MarkQuickExitPositionInitialized()
-    local config = GetConfigModule()
-    if not config then
-        return
-    end
-
-    config.Set("lfgQuickExit", "positionInitialized", true)
-end
 
 local function GetQuickExitInitialAnchor()
     if QueueStatusButton and QueueStatusButton:IsShown() then
@@ -65,7 +46,8 @@ local function GetQuickExitInitialAnchor()
 end
 
 local function ApplyInitialQuickExitPosition()
-    if not quickExitButton or IsQuickExitPositionInitialized() then
+    local config = GetConfigModule()
+    if not (quickExitButton and config) or config.Get("lfgQuickExit", "positionInitialized") then
         return
     end
 
@@ -73,11 +55,6 @@ local function ApplyInitialQuickExitPosition()
     quickExitButton:ClearAllPoints()
     quickExitButton:SetPoint(point, relativeTo, relativePoint, offsetX, offsetY)
     SaveQuickExitButtonPosition()
-    MarkQuickExitPositionInitialized()
-end
-
-function GetConfigModule()
-    return JustQuest.Core.GetModule("Config")
 end
 
 local function UnregisterQuickExitEvents()
@@ -615,11 +592,8 @@ local function EnsureQuickExitVisibilityWatcher()
     end)
 end
 
--- Soft pulsing glow sized to the button. GlowEmitterFactory's templates use
--- fixed-size end-cap art tuned for large buttons (Enter World / Save Changes), which
--- pinches into an hourglass on a 56×22 button - so we roll a stretchable glow from
--- the classic proc-glow texture instead (still native, but geometry we control).
--- Shown until first use so new users can spot the button, then dismissed + remembered.
+-- Soft pulsing glow, shown until first use so new users can spot the button. Not
+-- GlowEmitterFactory: its fixed-size end caps pinch into an hourglass on a button this small.
 local function EnsureQuickExitGlow()
     if not quickExitButton then return nil end
     if quickExitButton.jqGlow then return quickExitButton.jqGlow end
@@ -680,12 +654,7 @@ local function CreateQuickExitButton()
     local button = CreateFrame("Button", "JustQuestQuickExitButton", UIParent, "UIPanelButtonTemplate")
     quickExitButton = button
     button:SetSize(56, 22)
-    if config and config.Get("lfgQuickExit", "positionInitialized") then
-        button:SetPoint("CENTER", UIParent, "CENTER", buttonX, buttonY)
-    else
-        local point, relativeTo, relativePoint, offsetX, offsetY = GetQuickExitInitialAnchor()
-        button:SetPoint(point, relativeTo, relativePoint, offsetX, offsetY)
-    end
+    button:SetPoint("CENTER", UIParent, "CENTER", buttonX, buttonY)
     button:SetFrameStrata("MEDIUM")
     button:SetClampedToScreen(true)
     button:SetMovable(true)

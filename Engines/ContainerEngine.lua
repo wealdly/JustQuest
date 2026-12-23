@@ -154,9 +154,6 @@ local function ForEachBagItem()
     end)
 end
 
--- Whether to auto-open a bag item. info.hasLoot is the live "right-click to open" flag and never
--- nil, so no item list is needed.
---
 -- info.isLocked is NOT "this is a lockbox" - the game uses it only to grey out the icon and
 -- block pickup/stack-split while an item is transiently in use, and a lockbox sitting in your
 -- bags reports false. The lock shows up in exactly one place: the bag item's own tooltip carries
@@ -174,6 +171,8 @@ local function IsLocked(bagID, slotID)
     return false
 end
 
+-- Whether to auto-open a bag item. info.hasLoot is the live "right-click to open" flag and never
+-- nil, so no item list is needed.
 local function ShouldOpen(bagID, slotID, info)
     local itemID = info.itemID
     -- User whitelist forces open - covers loot bags that open via an on-use spell (no flag).
@@ -605,7 +604,10 @@ end
 -- A failing scan must not leave isProcessing set, or stop the other scan.
 local function RunScan(scan)
     local ok, err = pcall(scan)
-    if not ok then Debug("Scan failed: " .. tostring(err)) end
+    if not ok then
+        Debug("Scan failed: " .. tostring(err))
+        geterrorhandler()(err)
+    end
 end
 
 -- "Scan now". Also called by timers (post-automation, confirm, periodic), so it must not

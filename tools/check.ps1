@@ -47,7 +47,7 @@ if ($py -and $luasyntax) { & $py.Source -c 'import luaparser' 2>$null; $hasParse
 function Get-LuaTargets {
     if ($Files) { return $Files }
     Get-ChildItem -Recurse -Filter *.lua -File |
-        Where-Object { $_.FullName -notmatch '[\\/](Libs|dist|Tests|tools)[\\/]' } |
+        Where-Object { $_.FullName.Substring($root.Length) -notmatch '[\\/](\.claude|Libs|dist|Tests|tools)[\\/]' } |
         ForEach-Object FullName
 }
 

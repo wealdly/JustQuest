@@ -90,4 +90,6 @@
 - `/jq capture` records what JustQuest does while you play, and why it left something to you, without
   filling your chat. It stays on, also after `/reload`, until you type it again. `/jq mark <note>`
   flags something odd right after it happens.
+- Settings and chat tips now name the right buttons, and say when a setting only shows after you tick
+  Show Advanced Settings.
 - **Show Advanced Settings** now sits above the tabs, apart from the settings it reveals.

@@ -7,7 +7,8 @@
 #   2. The ID is missing entirely, so the power falls to the rarity fallback and may land
 #      below the floor - which is how "Obleron Venom x2" (294610, absent) scored 46 and was
 #      handed back, while 294609 and 294611 sat in the table at 65 and 54.
-#   3. Only one mode has an entry, so the other mode silently drops to the fallback.
+#   3. Only one mode has an entry, so the other mode scores it at its floor: taken, but behind
+#      anything judged for that mode.
 #
 # Rank variants ("X", "X x2", "X x3") are the main trap: they are consecutive spell IDs and it
 # is easy to curate two of the three.
@@ -116,8 +117,8 @@ def main():
         lines.append("_none_")
 
     lines += ["", "## Curated in only one mode", "",
-              "The other mode drops straight to the rarity fallback rather than using the "
-              "score we already have.", ""]
+              "The other mode scores these at its floor: taken, but behind anything judged for "
+              "that mode.", ""]
     if mode_only:
         lines += ["| id | name | normal | farming |", "|---|---|---|---|"]
         for sid in sorted(mode_only):

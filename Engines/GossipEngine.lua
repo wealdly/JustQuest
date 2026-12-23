@@ -106,9 +106,8 @@ local state = {
 -- behaviour.
 local RESHOW_WINDOW = 2.0
 
--- The arithmetic behind "is this event still part of the conversation we were driving".
--- Written once because the two callers guard it DIFFERENTLY, and when both spelled the
--- subtraction inline the difference read as a copy-paste slip rather than a decision.
+-- Is this event still part of the conversation we were driving? The two callers guard it
+-- differently on purpose.
 local function IsServerContinuation()
     return (GetTime() - (state.lastSelectTime or 0)) <= RESHOW_WINDOW
 end
@@ -208,15 +207,11 @@ end
 
 -- Returns true for service/utility options (vendor, banker, binder, trainer, etc.)
 -- Primary signal: selectOptionWhenOnlyOption == true means Blizzard considers
--- this option safe to auto-select (service NPC pattern, replaces old type-based check).
+-- this option safe to auto-select (service NPC pattern).
 -- Fallback: known service icon fileIDs for edge cases.
 local function IsServiceOption(option)
     if not option then return false end
-    -- selectOptionWhenOnlyOption is the modern (10.0+) service signal.
-    -- Blizzard sets this to true on service options so the UI auto-selects them
-    -- when no quest or other gossip content is present.
     if option.selectOptionWhenOnlyOption then return true end
-    -- Icon-based fallback
     if option.icon and SERVICE_ICONS[option.icon] then return true end
     return false
 end
@@ -603,8 +598,7 @@ end
 -- Event Handlers
 -- ============================================================
 
--- Called by QuestEngine once it has found no quest work (it already owns BUSY), or by the
--- dispatch fallback. snapshot: this pass's options + fingerprint, never retained.
+-- Called by QuestEngine once it has found no quest work (it already owns BUSY). snapshot: this pass's options + fingerprint, never retained.
 function GossipEngine.OnGossipShow(snapshot)
     local services = GetServices()
     if not services then return false end

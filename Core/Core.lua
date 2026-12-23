@@ -13,9 +13,8 @@ local modules = {}
 local moduleOrder = {}
 local initialized = false
 
--- Cached hot module refs - avoids GetModule() on every WoW event.
-local _coreConfig = nil
-local _coreServices = nil
+-- Set by Core.Initialize, which stops before any event is registered if either is missing.
+local config, services
 
 -- ============================================================
 -- Module Management
@@ -86,12 +85,10 @@ local function OnQuestFinished()
     if questEngine then questEngine.OnQuestFinished() end
     local rewardEngine = JustQuest.Core.GetModule("RewardEngine")
     if rewardEngine then rewardEngine.NoteWindowClosed() end
-    local services = JustQuest.Core.GetModule("Services")
-    if services then services.ScheduleContentCheck(JustQuest.Constants.TIMING.QUEST_PUMP_STANDARD, "lifecycle") end
+    services.ScheduleContentCheck(JustQuest.Constants.TIMING.QUEST_PUMP_STANDARD, "lifecycle")
 end
 
 local function OnQuestAccepted(questID)
-    local services = JustQuest.Core.GetModule("Services")
     local questEngine = JustQuest.Core.GetModule("QuestEngine")
     -- Read before OnQuestAcceptedSuccess, which clears the match. Only the quest JustQuest is
     -- accepting resets the gossip chain's loop guard, not a bonus objective picked up on the way.
@@ -111,9 +108,7 @@ local function OnQuestAccepted(questID)
     end
 
     -- Chain summary: a quest was accepted (no-op unless the option is on).
-    if services then
-        services.NoteAutomation("accepted")
-    end
+    services.NoteAutomation("accepted")
 
     -- Close the quest frame only if it is showing THIS quest, and only when automating.
     -- QUEST_ACCEPTED also fires for quests picked up elsewhere (area/bonus objectives,
@@ -122,7 +117,7 @@ local function OnQuestAccepted(questID)
     -- The offer page only: the NPC's quest list and the reward page use the same frame, and can
     -- be up already with GetQuestID still naming the quest just accepted.
     if QuestFrameDetailPanel and QuestFrameDetailPanel:IsShown() and GetQuestID and GetQuestID() == questID
-       and services and services.ShouldAutomate() then
+       and services.ShouldAutomate() then
         services.SafeCall(CloseQuest)
     end
 
@@ -131,30 +126,25 @@ local function OnQuestAccepted(questID)
     -- also fires for area/bonus/world quests picked up just by walking in; stamping those
     -- made the next NPC you talked to hold its gossip (and its empty page) for the
     -- follow-up window, waiting on a quest that was never coming from them.
-    if services and services.DialogClosedFor() < 1.0 then
+    if services.DialogClosedFor() < 1.0 then
         services.NoteProgress()
         if questEngine then questEngine.WatchForFollowUp(true) end
     end
-    if services then
-        services.Debug("Core", string.format("OnQuestAccepted: updated _lastProcessingTime=%.3f", JustQuest._lastProcessingTime))
-    end
+    services.Debug("Core", string.format("OnQuestAccepted: updated _lastProcessingTime=%.3f", JustQuest._lastProcessingTime))
 
     -- Schedule content re-check for remaining NPC quests.
     -- GOSSIP_SHOW does not always re-fire after quest accept (e.g. CloseQuest
     -- ends the interaction), so an explicit repump is needed.
-    if services then
-        services.ScheduleContentCheck(JustQuest.Constants.TIMING.REINTERACT_CHECK_DELAY, "post_quest_accept")
-    end
+    services.ScheduleContentCheck(JustQuest.Constants.TIMING.REINTERACT_CHECK_DELAY, "post_quest_accept")
 end
 
 local function OnQuestTurnedIn(questID)
-    local services = JustQuest.Core.GetModule("Services")
     -- The follow-up may still be on its way - from a conversation. A quest that finishes in the
     -- field has no NPC to wait for, and held the next one talked to. The server can confirm well
     -- after the window closed, so a quest whose reward window was just up counts either way.
-    if services and JustQuest._rewardQuestID == questID and JustQuest._rewardNPC then
+    if JustQuest._rewardQuestID == questID and JustQuest._rewardNPC then
         services.NoteProgress(JustQuest._rewardNPC)
-    elseif services and services.DialogClosedFor() < 1.0 then
+    elseif services.DialogClosedFor() < 1.0 then
         services.NoteProgress()
     end
     -- A quest finishing in the field must not end the step running for another one, nor drop the
@@ -185,9 +175,7 @@ local function OnQuestTurnedIn(questID)
     end
 
     -- Chain summary: a quest was turned in (no-op unless the option is on).
-    if services then
-        services.NoteAutomation("turnedIn")
-    end
+    services.NoteAutomation("turnedIn")
 
     -- The currency prompt is waiting on another quest than this one (its own window closes
     -- before the turn-in lands): ending that wait made its Turn In do nothing.
@@ -211,7 +199,7 @@ local function OnCinematicStart(canBeCancelled)
     if skippable and CinematicFrame_CancelCinematic then
         CinematicFrame_CancelCinematic()
     end
-    _coreServices.Debug("Movie", skippable and "Skipped a cinematic" or "Cinematic left playing: it can't be cancelled")
+    services.Debug("Movie", skippable and "Skipped a cinematic" or "Cinematic left playing: it can't be cancelled")
 end
 
 local function OnPlayMovie()
@@ -219,7 +207,7 @@ local function OnPlayMovie()
     -- hide + report finished). Pre-rendered movies are never vehicle transitions.
     if MovieFrame and MovieFrame.FinishMovie then
         MovieFrame:FinishMovie()
-        _coreServices.Debug("Movie", "Skipped a movie")
+        services.Debug("Movie", "Skipped a movie")
     end
 end
 
@@ -227,11 +215,8 @@ end
 local lastZone = GetRealZoneText()
 
 local function OnStateRecoveryNeeded(reason)
-    local services = JustQuest.Core.GetModule("Services")
     local gossipEngine = JustQuest.Core.GetModule("GossipEngine")
-    
-    if not services then return end
-    
+
     services.Debug("Core", "State recovery triggered: " .. reason)
     
     -- 1. Reset if stuck in non-IDLE state
@@ -276,19 +261,17 @@ end
 local function OnModifierStateChanged(_, down)
     if down == 0 then
         -- Feeds the "held at the click" grace for a dialog still on its way from the server.
-        local services = JustQuest.Core.GetModule("Services")
-        if services then services.NoteModifierReleased() end
+        services.NoteModifierReleased()
     elseif down == 1 then
         local safety = JustQuest.Core.GetModule("SafetyEngine")
-        local services = JustQuest.Core.GetModule("Services")
         
         -- Always restore frames when modifier is pressed.
         -- They may be hidden; player needs to see the UI to interact.
-        if services then services.RestoreAutomationFrames() end
+        services.RestoreAutomationFrames()
         
         -- Manual takeover: cancel all pending automation timers, including ones
         -- that fire BEFORE StartProcessing (IsBusy() would miss those).
-        if services then services.CancelAutomationTimers() end
+        services.CancelAutomationTimers()
         
         local rewardEngine = JustQuest.Core.GetModule("RewardEngine")
         if rewardEngine then rewardEngine.NoteTakenOver() end
@@ -296,9 +279,7 @@ local function OnModifierStateChanged(_, down)
         -- The currency prompt is already the player's own decision, not automation; ending its
         -- wait here (a Shift to link an item, say) made the popup's Turn In silently do nothing.
         if safety and safety.IsBusy() and not safety.IsWaitingOnPlayer() then
-            if services then
-                services.Debug("Core", "Modifier key pressed - cancelling automation immediately")
-            end
+            services.Debug("Core", "Modifier key pressed - cancelling automation immediately")
             safety.EndProcessing("modifier_cancel")
         end
     end
@@ -324,12 +305,9 @@ local function OnControlStateEnter(unit)
     -- UNIT_ENTERED_VEHICLE passes a unit; override/possess-bar events pass none.
     if unit ~= nil and unit ~= "player" then return end
 
-    local services = JustQuest.Core.GetModule("Services")
-    if unit == nil and services and not services.InSpecialControlState() then return end
-    if services then
-        services.CancelAutomationTimers()
-        services.RestoreAutomationFrames()
-    end
+    if unit == nil and not services.InSpecialControlState() then return end
+    services.CancelAutomationTimers()
+    services.RestoreAutomationFrames()
 
     local safety = JustQuest.Core.GetModule("SafetyEngine")
     if safety then
@@ -408,12 +386,7 @@ local function ShouldProcessEvent(event)
         return true
     end
 
-    -- Use cached refs - avoids GetModule on every event
-    local config = _coreConfig
-    if not config or not config.Get(nil, "enabled") then return false end
-
-    local services = _coreServices
-    if not services then return false end
+    if not config.Get(nil, "enabled") then return false end
 
     if event == "CINEMATIC_START" or event == "PLAY_MOVIE" then
         return config.Get(nil, "skipCinematics") and
@@ -461,7 +434,6 @@ end
 local BLOCKED_RETRY = 0.25
 
 local function RetryPanel(event, questID)
-    local services = _coreServices
     services.ScheduleOnce("blocked_" .. event, BLOCKED_RETRY, function()
         local panel = _G[QUEST_PAGES[event]]
         if not (panel and panel:IsShown()) or GetQuestID() ~= questID then return end
@@ -473,8 +445,7 @@ local function RetryPanel(event, questID)
 end
 
 local function AnswerPanel(event)
-    local services = _coreServices
-    local blocked = services and services.IsBlockedForNow and services.IsBlockedForNow()
+    local blocked = services.IsBlockedForNow()
     DispatchToModule(EVENT_DISPATCH[event][1], EVENT_DISPATCH[event][2])
     if blocked then RetryPanel(event, GetQuestID and GetQuestID()) end
 end
@@ -486,7 +457,7 @@ end
 eventFrame:SetScript("OnEvent", function(self, event, ...)
     -- Before the gates: the server answered the pick even when the window is left to the player.
     if QUEST_PAGES[event] then
-        if _coreServices then _coreServices.NoteQuestPage() end
+        services.NoteQuestPage()
         local questEngine = JustQuest.Core.GetModule("QuestEngine")
         if questEngine and questEngine.NoteWindowOpened then questEngine.NoteWindowOpened() end
     end
@@ -495,8 +466,8 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
         return
     end
     
-    if (DIALOG_OPEN_EVENTS[event] or QUEST_PAGES[event]) and _coreServices then
-        JustQuest._dialogNPC = _coreServices.SafeCall(UnitGUID, "npc")
+    if (DIALOG_OPEN_EVENTS[event] or QUEST_PAGES[event]) then
+        JustQuest._dialogNPC = services.SafeCall(UnitGUID, "npc")
         if event == "QUEST_DETAIL" then
             local questEngine = JustQuest.Core.GetModule("QuestEngine")
             if questEngine and questEngine.NoteOffer then questEngine.NoteOffer() end
@@ -507,7 +478,7 @@ eventFrame:SetScript("OnEvent", function(self, event, ...)
 
     local reason = DIALOG_OPEN_EVENTS[event]
     if reason then
-        _coreServices.ScheduleContentCheck(JustQuest.Constants.TIMING.GOSSIP_EVENT_DISPATCH, reason)
+        services.ScheduleContentCheck(JustQuest.Constants.TIMING.GOSSIP_EVENT_DISPATCH, reason)
         return
     end
 
@@ -611,9 +582,7 @@ function JustQuest.Core.Initialize()
 
     JustQuest.Core.SetupEvents()
 
-    -- Cache hot module refs now that all modules are initialized
-    _coreConfig = modules["Config"] and modules["Config"].instance or nil
-    _coreServices = modules["Services"] and modules["Services"].instance or nil
+    config, services = modules.Config.instance, modules.Services.instance
 
     initialized = true
 end

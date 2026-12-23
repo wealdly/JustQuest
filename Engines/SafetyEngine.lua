@@ -108,13 +108,7 @@ function SafetyEngine.RebuildLists()
     local bl = config.GetGossipBlacklist and config.GetGossipBlacklist()
         or JustQuest.Constants.GOSSIP_BLACKLIST_DEFAULTS or {}
 
-    for i = 1, #wl do
-        local normalized = services and services.NormalizeListEntry(wl[i]) or wl[i]
-        if normalized then
-            whitelistSet[normalized] = true
-        end
-    end
-
+    -- First: a damaged whitelist entry must not leave the safety stop empty.
     for i = 1, #bl do
         local normalized = services and services.NormalizeListEntry(bl[i]) or bl[i]
         if normalized then
@@ -122,7 +116,12 @@ function SafetyEngine.RebuildLists()
         end
     end
 
-
+    for i = 1, #wl do
+        local normalized = services and services.NormalizeListEntry(wl[i]) or wl[i]
+        if normalized then
+            whitelistSet[normalized] = true
+        end
+    end
 end
 
 -- ============================================================
@@ -131,10 +130,8 @@ end
 
 function SafetyEngine.Initialize()
     local services = GetServices()
-    local getEnum = services and services.GetEnumValue or function(n,k) return Enum[n] and Enum[n][k] end
-
-    statusAvailable      = getEnum("GossipOptionStatus", "Available")
-    statusAlreadyComplete = getEnum("GossipOptionStatus", "AlreadyComplete")
+    local status = Enum and Enum.GossipOptionStatus or {}
+    statusAvailable, statusAlreadyComplete = status.Available, status.AlreadyComplete
 
     -- Periodic stuck-state recovery. The only net under a stalled step, so it is armed before
     -- anything that reads saved data.
@@ -404,19 +401,12 @@ function SafetyEngine.EndProcessing(reason, shouldRepump)
 
     SafetyEngine.SetState("IDLE", reason or "processing_complete")
 
-    -- Container scans wait for combat to end (opening one is a bag action); the content
-    -- re-check does not - quest and gossip steps work in combat, and gating it here meant a
-    -- turn-in mid-fight never looked for the follow-up quest.
-    if not InCombatLockdown() then
-        local containerEngine = JustQuest.Core.GetModule("ContainerEngine")
-        if containerEngine and services and services.ScheduleOnce then
-            local scanDelay = JustQuest.Constants.TIMING.CONTAINER_SCAN_AFTER_AUTOMATION
-            services.ScheduleOnce("container_scan_after_automation_safety", scanDelay, function()
-                if containerEngine.OnBagUpdateDelayed then
-                    containerEngine.OnBagUpdateDelayed()
-                end
-            end)
-        end
+    -- Asked for in combat too: the scan then only notes that it was skipped, which reruns it
+    -- when the fight ends. A quest just accepted can make a box already in the bags wanted.
+    local containerEngine = JustQuest.Core.GetModule("ContainerEngine")
+    if containerEngine and services and services.ScheduleOnce then
+        services.ScheduleOnce("container_scan_after_automation_safety",
+            JustQuest.Constants.TIMING.CONTAINER_SCAN_AFTER_AUTOMATION, containerEngine.OnBagUpdateDelayed)
     end
 
     -- Schedule content repump only when explicitly requested

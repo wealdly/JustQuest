@@ -114,7 +114,7 @@ local function CurrencyPopup_Spend(data, alwaysAllow)
             if services.Info then
                 services.Info(JustQuest.Constants.COLORS.EMPHASIS .. tostring(data.questTitle or "This quest")
                     .. "|r will now be turned in without asking, even when it costs currency."
-                    .. " To undo: /jq config > Quests > Currency Spending Whitelist.")
+                    .. " To undo: /jq config, tick Show Advanced Settings, then Quests > Currency Spending Whitelist.")
             end
         end
     end
@@ -701,7 +701,7 @@ function QuestEngine.OnQuestLogUpdate()
             local shouldProcess
             if popupType == "COMPLETE" then
                 shouldProcess = not safetyEngine or safetyEngine.ShouldCompleteQuest(questID)
-            else
+            elseif popupType == "OFFER" then
                 -- Log full: opening it could only fail, and would take the tracker's button away.
                 shouldProcess = not questLogFull and safetyEngine and safetyEngine.ShouldAcceptQuest(questID)
             end
@@ -724,7 +724,7 @@ function QuestEngine.OnQuestLogUpdate()
                 trackerOpenedAt = GetTime()
                 if popupType == "COMPLETE" then
                     services.SafeCall(ShowQuestComplete, questID)
-                elseif popupType == "OFFER" then
+                else
                     services.SafeCall(ShowQuestOffer, questID)
                 end
                 services.SafeCall(RemoveAutoQuestPopUp, questID)
