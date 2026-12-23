@@ -2,8 +2,7 @@
 
 Human-readable coding conventions for JustQuest.
 
-Contributor and safety rules are in [AGENTS.md](../AGENTS.md). [STYLE_GUIDE_AI.md](STYLE_GUIDE_AI.md)
-is a longer, older version of this page; where they differ, this page wins.
+Contributor and safety rules are in [AGENTS.md](../AGENTS.md).
 
 ## 1. Core Principles
 

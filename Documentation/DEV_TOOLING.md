@@ -18,9 +18,6 @@ Needs `pip install lupa`. It runs, and prints PASS/FAIL per file:
   `read_capture_check.py` tests the session capture reader; `scope_check.py` flags file-level
   locals used above their declaration (they resolve to a nil global and only fail at runtime).
 
-`tools/gossip_traverse_check.lua` and `tools/container_confirm_check.lua` are superseded by files in
-`Tests/` and no longer run.
-
 For a bug in logic the tests reach, add the failing case to the matching `Tests/` file (or a
 new `Tests/<Area>Fixes.lua`, which the runner picks up automatically) before the fix.
 
@@ -84,13 +81,10 @@ Only when the maintainer asks.
 
 Not part of the addon or its tests; outputs are provenance and curation aids.
 
-- `tools/gen_containers.py --csv-dir Documentation/wow_item_csv --out-lua <scratch file>`:
-  container list from wago.tools DB2 CSVs. The addon no longer ships its output (containers
-  are detected live; see [wow_item_csv/README.md](wow_item_csv/README.md)), and the default
-  `--out-lua` writes `Database/ContainerData.lua`, which the TOC does not load, so pass an
-  explicit output path.
 - `tools/dump_anima_powers.py` regenerates [anima_powers_reference.md](anima_powers_reference.md);
-  `tools/audit_anima_scores.py` regenerates [anima_score_audit.md](anima_score_audit.md). Both
+  with `--uncurated-only --out <scratch folder>/<file>` it lists the powers without a score.
+  `tools/audit_anima_scores.py --out <file>` checks the scores: run it after editing
+  `Database/AnimaPowerDB.lua`; missing ranks and unblocked trap siblings must be `_none_`. Both
   read Retail spell CSVs; their default `--csv-dir` is the sibling
   `..\JustAC\Documentation\wow_spell_csv` (that folder is local only in JustAC).
   From a git worktree that default does not resolve; pass `--csv-dir`.

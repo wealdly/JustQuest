@@ -18,21 +18,18 @@ order live in [JustQuest.toc](../JustQuest.toc).
 | Lua static checks | [DEV_TOOLING.md](DEV_TOOLING.md#lua-static-analysis) |
 | Deploy to the runtime copy | [DEV_TOOLING.md](DEV_TOOLING.md#deploy) |
 | Local zip and CurseForge release | [DEV_TOOLING.md](DEV_TOOLING.md#release) |
-| Data tools (containers, anima powers) | [DEV_TOOLING.md](DEV_TOOLING.md#data-tools) |
+| Data tools (anima powers) | [DEV_TOOLING.md](DEV_TOOLING.md#data-tools) |
 | JustQuest.API, JustGear reward comparison, sibling addons | [API.md](API.md) |
-| Code patterns | [STYLE_GUIDE.md](STYLE_GUIDE.md), [STYLE_GUIDE_AI.md](STYLE_GUIDE_AI.md) |
+| Code patterns | [STYLE_GUIDE.md](STYLE_GUIDE.md) |
 | Debug output and messages | [OUTPUT_SYSTEM.md](OUTPUT_SYSTEM.md) |
 | Recording a play session (`/jq capture`) and reading it | [OUTPUT_SYSTEM.md](OUTPUT_SYSTEM.md#session-capture) |
 | Quest and gossip frame behavior | [QUEST_GOSSIP_FRAME_MODEL.md](QUEST_GOSSIP_FRAME_MODEL.md) |
-| Container data | [wow_item_csv/README.md](wow_item_csv/README.md) |
 
 ## Anima powers (Torghast)
 
 | Question | Read |
 |---|---|
 | Power reference | [anima_powers_reference.md](anima_powers_reference.md) |
-| Open items | [anima_powers_todo.md](anima_powers_todo.md) |
-| Score audit | [anima_score_audit.md](anima_score_audit.md) |
 
 ## Maintenance
 

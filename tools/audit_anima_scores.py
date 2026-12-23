@@ -1,6 +1,6 @@
 # Audit every curated anima power score against the spell's real name and description.
 #
-#   python tools/audit_anima_scores.py [--csv-dir DIR] [--out FILE]
+#   python tools/audit_anima_scores.py [--csv-dir DIR] --out FILE
 #
 # Exists because a score can be wrong in three ways that all fail silently in play:
 #   1. The ID is right but the SCORE disagrees with what the power actually does.
@@ -40,7 +40,7 @@ def tables(src):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv-dir", default=os.path.join(ROOT, "..", "JustAC", "Documentation", "wow_spell_csv"))
-    ap.add_argument("--out", default=os.path.join(ROOT, "Documentation", "anima_score_audit.md"))
+    ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
     name_csv, spell_csv = newest(args.csv_dir, "SpellName"), newest(args.csv_dir, "Spell")
@@ -188,7 +188,7 @@ def main():
         score_f = "**BLOCKED**" if b else (f[1] if f else " - ")
         lines.append(f"| `{sid}` | {nm} | {score_n} | {score_f} | {d} |")
 
-    os.makedirs(os.path.dirname(args.out), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     io.open(args.out, "w", encoding="utf-8", newline="\n").write("\n".join(lines) + "\n")
 
     print(f"curated IDs           : {len(curated)}")
