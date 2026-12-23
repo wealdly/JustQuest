@@ -1,6 +1,6 @@
 **JustQuest automates quest accepting, turn-ins, gossip and rewards.**
 
-It handles the repetitive clicking and stops when a decision is actually yours. Current on 12.1.0.
+It handles the repetitive clicking and stops when a decision is actually yours. Works on Retail and WoW Forever.
 
 Hold Shift, Ctrl or Alt at any time to pause it and deal with an NPC yourself. Hold one as you click the NPC and the whole conversation stays yours until you talk to them again.
 
@@ -16,10 +16,10 @@ Hold Shift, Ctrl or Alt at any time to pause it and deal with an NPC yourself. H
 
 ## What it won't do
 
-- Click options with red or orange text - gold costs, teleports, consequences
+- Pick a teleport, portal or campaign skip
 - Answer anything the server gates behind a confirmation or a typed code
 - Explore dialog inside group instances, where the one option is often "start the fight"
-- Choose between rare-or-better rewards when there's more than one
+- Choose for you when a legendary, a recipe or a reward with a special effect is among several, or (in Smart mode) tradeable gear good enough to sell
 - Accept PvP quests or quests other players share, unless you turn those on
 - Open lockboxes, which need a key or a lockpick you have to use yourself
 
@@ -41,15 +41,13 @@ When it leaves a dialog alone, a note at the bottom of the panel says why.
 
 **Quick Exit** - Leaves an instance or party from one button, with optional instance reset. Stays out of battlegrounds and arenas.
 
-**LFG Quick Start** - Auto-enters the specific-dungeon queue when you walk into a dungeon solo. Configurable per dungeon.
-
 **Windows only when you need them** - Quest and NPC windows stay out of sight while they're answered, so a turn-in loop doesn't flash the screen at you. One appears as soon as it needs you or you hold a modifier.
 
 **Companion addons** - JustGear gives gear upgrade advice and compares gear rewards for JustQuest (without it, rewards go by item level on Retail and are left to you on WoW Forever). JustShare shares your quests with your party. JustPawn adds Pawn adjustments, including an item-level weight.
 
 ## Options
 
-Anything that answers a pop-up for you is off until you turn it on - delve tiers, anima powers, the climb, cinematic skipping, LFG quick start.
+Anything that answers a pop-up for you is off until you turn it on - delve tiers, anima powers, the climb, cinematic skipping.
 
 `/jq` opens the panel, `/jq help` lists commands, `/jq inspect` shows what JustQuest is seeing if you want to know why it did or didn't act. Per-profile settings via Ace3.
 

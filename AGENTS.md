@@ -109,6 +109,4 @@ index (a question-to-page router); do not create `docs/wiki/`. For a localized c
 test change, start with the source and tests and open only directly relevant pages, by
 heading. Record a non-obvious finding (a decision and its reason, a gotcha, an
 undocumented command) in the page that owns the topic, or add a page and an index row
-when none does. [.github/copilot-instructions.md](.github/copilot-instructions.md) holds
-longer architecture and pattern notes; verify its function names in code before relying
-on them.
+when none does.

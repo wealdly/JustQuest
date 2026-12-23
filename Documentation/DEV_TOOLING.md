@@ -14,11 +14,12 @@ Needs `pip install lupa`. It runs, and prints PASS/FAIL per file:
 - `Tests/*.lua` in Lua 5.1, each called as `loadfile(path)(checkoutRoot)`. Each test builds
   its own WoW stubs, loads the addon files it needs and runs client-dependent cases as both
   Retail and WoW Forever itself, so each file runs once.
-- `tools/*_check.lua` in Lua 5.4 (logic checks for anima scoring, container confirmation,
-  dialog gating and gossip traversal).
-- `tools/*_check.py`: `syntax_check.py` compiles every addon Lua file with a real Lua
-  parser; `scope_check.py` flags file-level locals used above their declaration (they
-  resolve to a nil global and only fail at runtime).
+- `tools/*_check.py`: `syntax_check.py` compiles every addon Lua file with a Lua 5.1 parser;
+  `read_capture_check.py` tests the session capture reader; `scope_check.py` flags file-level
+  locals used above their declaration (they resolve to a nil global and only fail at runtime).
+
+`tools/gossip_traverse_check.lua` and `tools/container_confirm_check.lua` are superseded by files in
+`Tests/` and no longer run.
 
 For a bug in logic the tests reach, add the failing case to the matching `Tests/` file (or a
 new `Tests/<Area>Fixes.lua`, which the runner picks up automatically) before the fix.
@@ -34,8 +35,8 @@ pwsh -NoProfile -File tools/check.ps1 <files>    # changed files
 
 Exit 0 clean, 1 findings, 2 no checker. It prefers luacheck with [.luacheckrc](../.luacheckrc)
 and falls back to a luaparser syntax-only check. Neither binary is committed: `luacheck.exe`
-and `luasyntax.py` are taken from `tools/` when present, otherwise from the sibling
-`..\JustAC\tools`. With luaparser installed it also checks the Lua 5.1 compile limits
+and `luasyntax.py` are taken from `tools/` when present, otherwise from the `JustAC\tools` beside the
+main checkout (also from a git worktree). With luaparser installed it also checks the Lua 5.1 compile limits
 (60 upvalues, 200 locals per function) that luacheck does not know.
 
 `.luacheckrc` lists only the WoW globals the addon reads (`read_globals`) and the globals it
@@ -57,6 +58,9 @@ runtime file that also exists in the checkout, refuses Lua that will not compile
 the runtime against the checkout and requires both client AddOns paths to be junctions to
 the runtime. It never deletes; files only in the runtime are reported. Standing
 authorization; not a build. Then `/reload` in game.
+
+It copies the source folder named in `D:\.src\WOW\addons.json`, which is the main checkout. A change
+in a git worktree is not deployed, and the relative path above does not resolve in one.
 
 ## Release
 
@@ -89,3 +93,4 @@ Not part of the addon or its tests; outputs are provenance and curation aids.
   `tools/audit_anima_scores.py` regenerates [anima_score_audit.md](anima_score_audit.md). Both
   read Retail spell CSVs; their default `--csv-dir` is the sibling
   `..\JustAC\Documentation\wow_spell_csv` (that folder is local only in JustAC).
+  From a git worktree that default does not resolve; pass `--csv-dir`.

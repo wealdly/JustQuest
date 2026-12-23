@@ -2,18 +2,14 @@
 
 Human-readable coding conventions for JustQuest.
 
-For AI-optimized parsing rules, see `Documentation/STYLE_GUIDE_AI.md`.
+Contributor and safety rules are in [AGENTS.md](../AGENTS.md). [STYLE_GUIDE_AI.md](STYLE_GUIDE_AI.md)
+is a longer, older version of this page; where they differ, this page wins.
 
 ## 1. Core Principles
 
 - Keep automation safe by default.
 - Optimize for readability and maintainability.
 - Prefer explicit, minimal, testable changes.
-
-Operational guardrails:
-- Do not guess WoW API behavior; verify with in-game checks.
-- Do not auto-bump versions or auto-release.
-- Do not add AI attribution text to repository content.
 
 ## 2. Lua and Namespace Rules
 
@@ -31,7 +27,7 @@ local ADDON_NAME, JustQuest = ...
 
 - Module/table names: PascalCase (`SafetyEngine`, `QuestEngine`).
 - Public module functions: PascalCase (`SafetyEngine.SetState`).
-- Local/private functions: lower camel style (`processQuest`, `hasColorCode`).
+- Local/private functions: PascalCase (`SameNPC`, `RetryPanel`).
 - Constants: UPPER_SNAKE_CASE.
 - Booleans should read naturally (`isEnabled`, `shouldHalt`, `hasReward`).
 
@@ -83,18 +79,3 @@ Use the SafetyEngine state model consistently:
 - Add concise comments for non-obvious logic only.
 - Document public APIs and module entry points.
 - Update docs when behavior or safety rules change.
-
-## 11. Testing Expectations
-
-At minimum, verify in game:
-- Quest accept/turn-in flow.
-- Gossip automation safe-path behavior.
-- Colored-text halt behavior.
-- Blacklist skip behavior.
-- Repeat protection against loops.
-
-## 12. Source of Truth
-
-If this file and `STYLE_GUIDE_AI.md` diverge:
-- Human readability and repo maintainability take priority for coding style.
-- AI-specific operational rules remain in `STYLE_GUIDE_AI.md`.

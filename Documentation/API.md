@@ -30,7 +30,7 @@ Consumers (sibling checkouts):
 ## Consumed: `JustGear.API.CompareReward(itemLink)`
 
 Read by [Engines/RewardEngine.lua](../Engines/RewardEngine.lua) (`JustGearVerdict`, used by
-`RewardEngine.CompareWithEquipped`). Lookup is `rawget(_G, "JustGear").API.CompareReward`,
+`RewardEngine.CompareWithEquipped`; `RewardEngine.GearComparer` finds the function). Lookup is `rawget(_G, "JustGear").API.CompareReward`,
 every step type-checked and the call wrapped in `pcall`. A missing addon, missing function,
 error or non-table return counts as no opinion.
 
@@ -38,7 +38,7 @@ error or non-table return counts as no opinion.
 |---|---|
 | `nil` (no opinion) | Retail: falls back to item level for the slot (`GameData.GetCurrentEquippedLevel`, with `Constants.LIMITS.ITEM_LEVEL_BUFFER`). WoW Forever: treated as `{ status = "unknown", reason = "class_stats_unknown" }`, because item level says little about stats there. |
 | `{ status = "unknown", reason = s }` | Leaves the gear choice to the player (`status = "unknown"`, reason passed through, default `"class_stats_unknown"`). The halt (`gear_your_call`) shows the reason shortened by `rawget(JustGear, "GearScoring").ShortReason` under `pcall` ("unvalued effect"), or "not scored" for `class_stats_unknown`. |
-| a verdict table | Uses `isUpgrade` (boolean), `reason` (JustGear sends `pawn_upgrade`, `pawn_not_upgrade`, `class_stats_upgrade` or `class_stats_not_upgrade`), `pawnPercentUpgrade` (fraction, ranks upgrades against each other), `upgradeText` (JustGear's tooltip wording of the gain, shown as is in the `Picked [item]: ...` debug line; without it the line says "upgrade", so JustQuest never rounds a percentage of its own) and `baselineScore` (passed through). |
+| a verdict table | Uses `isUpgrade` (boolean), `reason` (JustGear sends `pawn_upgrade`, `pawn_not_upgrade`, `class_stats_upgrade` or `class_stats_not_upgrade`), `pawnPercentUpgrade` (fraction, ranks upgrades against each other), `upgradeText` (JustGear's tooltip wording of the gain, shown as is in the `Picked [item]: ...` debug line; without it the line says "upgrade", so JustQuest never rounds a percentage of its own). Without a boolean `isUpgrade` it counts as the `unknown` row above. `pawnPercentUpgrade` that isn't a number and `upgradeText` that isn't a string are ignored. |
 
 Checks that run before JustGear is asked, on both clients: profession tools are never
 upgrades; on Retail an off-hand the player cannot use (`GameData.OffHandBlocked`) is not an
@@ -66,6 +66,7 @@ version. AceDB keeps keys it has no default for, so leaving them alone is enough
 - `_G.JustGear.GearScoring` (v1) is consumed by JustJunk, not JustQuest.
 - The EventRegistry events `JustGear.GearScoringChanged` and `JustPawn.ScoresChanged` are not
   registered by JustQuest; a reward choice asks JustGear afresh each time.
-- Questie data (`Questie`, `QuestieLoader`, `LibQuestieDB`) is read when installed, for
-  container quest sources ([ContainerEngine.lua](../Engines/ContainerEngine.lua)) and the
-  settings status line.
+- Questie data (`Questie`, `QuestieLoader`, and QuestieDB through `GetLibQuestieDB` or, where
+  that is missing, the older `LibQuestieDB` global) is read when installed, for container quest
+  sources and the settings status line. `QuestLootSource` in
+  [ContainerEngine.lua](../Engines/ContainerEngine.lua) is the one place that looks it up.

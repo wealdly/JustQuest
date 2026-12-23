@@ -2,7 +2,7 @@
 
 A World of Warcraft addon that automates quest acceptance, turn-in, gossip dialog selection, reward picking, and container opening - so you can focus on playing instead of clicking through NPC dialogs.
 
-Tracks live retail; current on **12.1.0**.
+Works on Retail and WoW Forever.
 
 ## What It Does
 
@@ -30,19 +30,18 @@ JustQuest is designed to be safe by default - it won't blindly click through eve
 
 ### What It Avoids
 
-- **Colored/warning text** - Halts on options with red/orange text (gold costs, teleports, consequences)
+- **Teleports, portals and skips** - Never picked for you; a menu that holds one is left to you unless it also has a quest option or one you whitelisted. The game's own gossip cost and code prompts are never answered
 - **Blacklisted content** - Built-in database of known dangerous NPCs, quests, and gossip options
 - **PvP quests** - Skipped unless explicitly enabled
 - **Quests shared by other players** - Left for you to accept unless you turn on Accept Shared Group Quests
-- **Story/branching choices** - Multiple colored options require manual selection
 - **ForceGossip NPCs** - Menus the server marks "show the player" are never auto-advanced (whitelisted options are the deliberate exception)
 - **Reward and event options** - Dialog options that grant items, cast a spell, or play a cinematic are left for you
 - **Encounter starters** - Dialog exploration stands down in group instances, where the one conversation option is often "begin the fight"
-- **Significant rewards** - Rare+ quality multi-choice rewards prompt manual selection
+- **Significant rewards** - Legendary gear, recipes and rewards with special effects are left for you when there is more than one choice. In Smart mode, so is tradeable gear good enough to sell
 
 ### Anti-Loop Protection
 
-- Repeat protection prevents selecting the same gossip option twice in rapid succession
+- Repeat protection never picks the same gossip option twice in one conversation
 - Chain depth limits prevent infinite gossip loops
 - Failed gossip cooldowns prevent retry spam
 - Stuck-state recovery auto-resets automation after timeouts
@@ -55,9 +54,9 @@ Quest and NPC windows JustQuest is answering stay out of sight. One appears as s
 
 ### Smart Reward Selection
 
-- **Simple mode** - Always picks highest vendor value
+- **Simple mode** - Picks the highest vendor value
 - **Smart mode** - Analyzes item quality, equippability, and value; halts for meaningful choices
-- Trivial rewards (green or below) are auto-selected for speed
+- Choices with no gear and nothing rare are picked by vendor value
 - Gear rewards are compared by JustGear when it's installed; without it, by item level on Retail, and left for you on WoW Forever
 
 ### Container Auto-Opening
@@ -73,13 +72,7 @@ Quest and NPC windows JustQuest is answering stay out of sight. One appears as s
 - Delve difficulty: pre-selects your preferred tier; you press the button to go in. Only when the game is offering a delve - the same window drives lairs, whose tiers can queue you for a group, and those are left for you
 - Torghast anima power selection from a curated safety-first list - powers that stop jumping, drain health, or cap speed are never taken; pick for clearing or for farming, with optional reroll
 - Torghast wayfinder: selects your highest unlocked layer and starts the climb (group leader only, everyone gathered)
-- Quick Exit for leaving instances and parties, with optional instance reset on the way out
-
-### LFG Quick Start
-
-- Auto-enters "specific dungeon" LFG when entering a dungeon solo
-- Configurable per-dungeon enable/disable
-- Stays out of battlegrounds and arenas
+- Quick Exit for leaving instances and parties, with optional instance reset on the way out; not offered in battlegrounds or arenas
 
 ## Companion Addons
 
@@ -131,15 +124,9 @@ keep working as you set them.
 | **Advanced** | Debug mode and the always-on safety summary |
 | **Profiles** | AceDB profiles |
 
-## Development Documentation
+## Contributing
 
-For contributor and AI-agent workflows:
-
-- `CONTRIBUTING.md` - Contribution process and safety checklist
-- `Documentation/DEVELOPMENT.md` - Live development and validation workflow
-- `Documentation/STYLE_GUIDE.md` - Human-readable coding standards
-- `Documentation/STYLE_GUIDE_AI.md` - AI-optimized coding and formatting rules
-- `AGENTS.md` - Cross-agent operating guardrails
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the [documentation index](Documentation/README.md).
 
 ## Acknowledgments & Credits
 

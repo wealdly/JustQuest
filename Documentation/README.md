@@ -8,7 +8,8 @@ order live in [JustQuest.toc](../JustQuest.toc).
 
 | Question | Read |
 |---|---|
-| Contributor rules | [AGENTS.md](../AGENTS.md), [CONTRIBUTING.md](../CONTRIBUTING.md) |
+| Contributor rules, module access, safety protections | [AGENTS.md](../AGENTS.md) |
+| Setup and pull request checklist | [CONTRIBUTING.md](../CONTRIBUTING.md) |
 | Player features, configuration and credits | [Project README](../README.md) |
 | CurseForge description copy | [CurseForge_JustQuest.md](CurseForge_JustQuest.md) |
 | Shared Retail/Forever rules | [CLIENT_COMPAT.md](CLIENT_COMPAT.md) |
@@ -19,7 +20,6 @@ order live in [JustQuest.toc](../JustQuest.toc).
 | Local zip and CurseForge release | [DEV_TOOLING.md](DEV_TOOLING.md#release) |
 | Data tools (containers, anima powers) | [DEV_TOOLING.md](DEV_TOOLING.md#data-tools) |
 | JustQuest.API, JustGear reward comparison, sibling addons | [API.md](API.md) |
-| Architecture, module access, safety patterns | [.github/copilot-instructions.md](../.github/copilot-instructions.md) |
 | Code patterns | [STYLE_GUIDE.md](STYLE_GUIDE.md), [STYLE_GUIDE_AI.md](STYLE_GUIDE_AI.md) |
 | Debug output and messages | [OUTPUT_SYSTEM.md](OUTPUT_SYSTEM.md) |
 | Recording a play session (`/jq capture`) and reading it | [OUTPUT_SYSTEM.md](OUTPUT_SYSTEM.md#session-capture) |
@@ -36,7 +36,8 @@ order live in [JustQuest.toc](../JustQuest.toc).
 
 ## Maintenance
 
-- Keep durable rules in AGENTS.md and operational detail in the page that owns it; link
-  instead of duplicating tables.
+- One owner per rule; everything else links. AGENTS.md owns the rules and the safety list,
+  DEV_TOOLING.md the test, lint, deploy and release commands, DEVELOPMENT.md the folder layout,
+  STYLE_GUIDE.md the code style.
 - Documentation and contributor files are excluded from the addon package by
   [.pkgmeta](../.pkgmeta). Package exclusion is not Git exclusion.
