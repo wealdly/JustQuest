@@ -268,23 +268,6 @@ Test("a teardown does not strand the automation indicator", function()
     Equal(shown, 1)
 end)
 
--- A cancelled data poll must not leave the "already polling" flag behind, or the next greeting
--- whose quests are still loading is never looked at again.
-Test("a cancelled greeting poll does not block the next greeting", function()
-    local c = Context()
-    c.env.QuestFrameGreetingPanel = { IsVisible = function() return true end }
-    c.env.GossipFrame = { IsShown = function() return false end }  -- a greeting has no gossip window
-    c.safety.EndProcessing("test")
-    c.quest.ProcessLegacyQuestGreeting()
-    c.services.CancelAutomationTimers()
-    c.now = c.now + 10
-    c.quest.ProcessLegacyQuestGreeting()
-    c.active = { { questID = 1, title = "Q1", isComplete = true } }
-    c:Advance(1)  -- the poll sees the list
-    c:Advance(1)  -- and the dispatcher reads it
-    Equal(c.calls.select[1], 1)
-end)
-
 -- The currency prompt answers the quest window it was raised for. Once that window closes it
 -- can't be used, and leaving it up kept JustQuest busy until it was dismissed.
 Test("closing the quest window takes the currency prompt down", function()

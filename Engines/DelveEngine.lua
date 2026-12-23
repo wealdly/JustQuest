@@ -1232,6 +1232,7 @@ frame:SetScript("OnEvent", function(_, event, arg1, arg2)
 
     elseif event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" then
         if not IsTieredEntrance(arg1) then return end
+        lastTier = nil  -- each opening starts from the game's own last tier, so it gets its own pick
         local services = GetServices()
         if services and services.CancelScheduled then
             services.CancelScheduled("delve_tier")

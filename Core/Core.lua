@@ -243,9 +243,7 @@ local function OnStateRecoveryNeeded(reason)
     
     services.Debug("Core", "State recovery complete: " .. reason)
     
-    services.ScheduleOnce("state_recovery_resume", JustQuest.Constants.TIMING.REINTERACT_CHECK_DELAY, function()
-        services.ScheduleContentCheck(JustQuest.Constants.TIMING.QUEST_PUMP_STANDARD, "after_state_recovery")
-    end)
+    services.ScheduleContentCheck(JustQuest.Constants.TIMING.STATE_RECOVERY_CHECK, "after_state_recovery")
 end
 
 local function OnTeleportation()

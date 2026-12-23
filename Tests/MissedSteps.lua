@@ -491,6 +491,77 @@ do  -- quest greeting window (no gossip)
     w.greetAvailable = { Available(3) }
     w:Wait(1)
     Check("greeting: late list is read", w.did.select[1], 3)
+
+    w = World()   -- ...and a slower one
+    w:Greeting()
+    w:Wait(2.5)
+    w.greetAvailable = { Available(3) }
+    w:Wait(1)
+    Check("greeting: a list 2.5s late is read", w.did.select[1], 3)
+
+    w = World()   -- after a turn-in the list is waited for longer, also when it opened right after a step
+    w:Panel("QUEST_COMPLETE", 1)
+    w:TurnedIn(1)
+    w:Wait(0.2)
+    w:ClosePanel()
+    w:Wait(2)
+    w:Greeting()
+    w.quest.ResetWorkflow()
+    w:Wait(6)
+    w.greetAvailable = { Available(3) }
+    w:Wait(1)
+    Check("greeting: a list 6s late after a turn-in is read", w.did.select[1], 3)
+
+    w = World()   -- a full list that opens right after a step is not filed as looked at
+    w.quest.ResetWorkflow()
+    w.greetAvailable = { Available(3) }
+    w:Greeting()
+    w:Wait(1)
+    Check("greeting: read once the pause after a step is over", w.did.select[1], 3)
+
+    for _, gap in ipairs({ 0, 0.005 }) do   -- ...and is answered before its window would show
+        w = World()
+        w.quest.ResetWorkflow()
+        w:Wait(gap)
+        w.greetAvailable = { Available(3) }
+        w:Greeting()
+        w:Wait(0.19)
+        Check("greeting: answered while still out of sight, gap " .. gap, w.did.select[1], 3)
+        Check("...with its window hidden", w.e.QuestFrame.alpha, 0)
+    end
+
+    w = World()   -- the player takes over while the list is still on its way
+    w:Greeting()
+    w:Wait(0.5)
+    w.shift = true
+    w:Fire("MODIFIER_STATE_CHANGED", "LSHIFT", 1)
+    w:Wait(0.1)
+    w.shift = false
+    w:Fire("MODIFIER_STATE_CHANGED", "LSHIFT", 0)
+    w.greetAvailable = { Available(3) }
+    w:Wait(3)
+    Check("greeting: a late list stays manual after a modifier", #w.did.select, 0)
+    w:ClosePanel()
+    w:Wait(3)
+    w.greetAvailable = {}
+    w:Greeting()
+    w:Wait(0.5)
+    w.greetAvailable = { Available(3) }
+    w:Wait(1)
+    Check("greeting: the next one is read again", w.did.select[1], 3)
+end
+
+-- ---------------------------------------------------------------- a teleport to another zone
+do  -- the NPC's menu opens while the player still counts as dead: its event is refused
+    local w = World()
+    w.e.GetRealZoneText = function() return "Elsewhere" end
+    w.e.UnitIsDeadOrGhost = function() return true end
+    w:Fire("PLAYER_ENTERING_WORLD")
+    w:Menu({ available = { Available(1) } })
+    w:Wait(0.1)
+    w.e.UnitIsDeadOrGhost = function() return false end
+    w:Wait(1)
+    Check("menu open after a teleport is still taken", w.did.select[1], 1)
 end
 
 -- ---------------------------------------------------------------- the player took over
@@ -715,6 +786,44 @@ do  -- an invite is up when a finished quest's turn comes, or when it is announc
     w:ClosePopup()
     w:Wait(3)
     Check("offer opened after the popup", w.did.offer[1], 50)
+end
+do  -- one listed during a step outlasts whatever ends that step
+    for _, how in ipairs({ "step ends", "modifier", "zone change" }) do
+        local w = World()
+        w.safety.BeginProcessing("processing")
+        w.popups = { { 50, "OFFER" } }
+        w:Fire("QUEST_LOG_UPDATE")
+        w:Fire("QUEST_LOG_UPDATE")
+        w:Wait(0.05)
+        Check("offer waits for the running step (" .. how .. ")", #w.did.offer, 0)
+        if how == "modifier" then
+            w.shift = true
+            w:Fire("MODIFIER_STATE_CHANGED", "LSHIFT", 1)
+            w:Wait(3)
+            Check("offer waits while the key is held", #w.did.offer, 0)
+            w.shift = false
+            w:Fire("MODIFIER_STATE_CHANGED", "LSHIFT", 0)
+            w:Fire("QUEST_LOG_UPDATE")
+        elseif how == "zone change" then
+            w.e.GetRealZoneText = function() return "Elsewhere" end
+            w:Fire("PLAYER_ENTERING_WORLD")
+        else
+            w.safety.EndProcessing("test")
+        end
+        w:Wait(3)
+        Check("offer opened once afterwards (" .. how .. ")", #w.did.offer, 1)
+    end
+    local w = World()   -- a tap, with no other quest log event to bring it back
+    w.safety.BeginProcessing("processing")
+    w.popups = { { 50, "OFFER" } }
+    w:Fire("QUEST_LOG_UPDATE")
+    w.shift = true
+    w:Fire("MODIFIER_STATE_CHANGED", "LSHIFT", 1)
+    w:Wait(0.05)
+    w.shift = false
+    w:Fire("MODIFIER_STATE_CHANGED", "LSHIFT", 0)
+    w:Wait(3)
+    Check("offer opened after a tap", #w.did.offer, 1)
 end
 do  -- the server confirms the turn-in late
     local w = World()

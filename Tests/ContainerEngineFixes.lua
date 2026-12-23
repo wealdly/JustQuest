@@ -65,6 +65,7 @@ local function Context(slots)
     c.modules.Services = {
         Debug = function() end,
         ValidateAutomationPreconditions = function() return true end,
+        HasInterferingFrame = function() end,
         FreeBagSlots = function() end,
         ScheduleOnce = function(key, _, callback) c.timers[key] = callback end,
         ScheduleRepeating = function() end,

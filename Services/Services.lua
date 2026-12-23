@@ -50,10 +50,7 @@ end
 -- silent for the rest of the session. It re-checks BUSY when it fires anyway.
 local AUTOMATION_TIMERS = {
     "content_repump",
-    "deferred_onquestlog_update",
     "reward_data_retry",
-    "state_recovery_resume",
-    "legacy_api_poll",
     "blocked_QUEST_DETAIL", "blocked_QUEST_PROGRESS", "blocked_QUEST_COMPLETE",
 }
 
@@ -67,9 +64,6 @@ function Services.CancelAutomationTimers()
     for _, key in ipairs(AUTOMATION_TIMERS) do
         Services.CancelScheduled(key)
     end
-    -- The greeting poll's callbacks are what clear this; with the poll cancelled they never
-    -- run, and a flag left set made every later greeting skip its own poll as a duplicate.
-    JustQuest._legacyGreetingPolling = nil
 end
 
 function Services.ScheduleRepeating(key, interval, fn)
@@ -870,50 +864,6 @@ end
 function Services.ValidateAutomationPreconditions()
     if not Services.CanAutomateBase() then return false end
     return not Services.HasInterferingFrame()
-end
-
--- ============================================================
--- Quest Processing Support
--- ============================================================
-
-function Services.PollForLegacyQuestData(maxAttempts, onSuccess, onTimeout)
-    maxAttempts = maxAttempts or 10  -- guard the pollAttempts >= maxAttempts compare below
-    local pollAttempts = 0
-    local pollInterval = JustQuest.Constants.TIMING.QUEST_ACCEPT_POLL_INTERVAL
-    
-    local startTime = GetTime()
-    local maxTotal = JustQuest.Constants.TIMING.RE_PUMP_TOTAL_TIME
-    local function poll()
-        pollAttempts = pollAttempts + 1
-        
-        local numActive = GetNumActiveQuests and GetNumActiveQuests() or 0
-        local numAvailable = GetNumAvailableQuests and GetNumAvailableQuests() or 0
-        local totalQuests = numActive + numAvailable
-        
-        if totalQuests > 0 then
-            Services.Debug("Services", string.format("Legacy API data loaded (attempt %d): %d active, %d available", 
-                pollAttempts, numActive, numAvailable))
-            if onSuccess then onSuccess() end
-        elseif (GetTime() - startTime) >= maxTotal or pollAttempts >= maxAttempts then
-            if (GetTime() - startTime) >= maxTotal then
-                Services.Debug("Services", string.format("Legacy API timeout: total retry time exceeded (%.3fs)", GetTime() - startTime))
-            else
-                Services.Debug("Services", string.format("Legacy API timeout after %d attempts", pollAttempts))
-            end
-            if onTimeout then onTimeout() end
-        else
-            local maxDelay = JustQuest.Constants.TIMING.RE_PUMP_MAX_DELAY
-            local growth = JustQuest.Constants.TIMING.RE_PUMP_GROWTH_FACTOR
-            local backoff = math.min(pollInterval * (growth ^ (pollAttempts - 1)), maxDelay)
-            local jitter = (math.random() * 0.2 - 0.1) * backoff
-            -- Stable key (not per-attempt) so CancelAutomationTimers() can stop a pending
-            -- poll at teardown; only one is ever outstanding since each poll schedules the
-            -- next after the current has fired.
-            Services.ScheduleOnce("legacy_api_poll", backoff + jitter, poll)
-        end
-    end
-    
-    poll()
 end
 
 -- ============================================================

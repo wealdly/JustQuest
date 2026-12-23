@@ -449,12 +449,10 @@ function QuestEngine.ProcessLegacyQuestGreeting()
         return false, true
     end
     
-    -- A greeting re-sent right after a reset is looked at once the cooldown ends.
+    -- A greeting re-sent right after a reset waits: the running look comes back to it.
     local cooldown = JustQuest.Constants.TIMING.GOSSIP_REENTER_COOLDOWN
     if lastResetTime and (GetTime() - lastResetTime < cooldown) then
         Debug("Legacy greeting cooldown active - looking again after it")
-        -- Defer, don't drop: nothing else would come back for it.
-        services.ScheduleContentCheck(cooldown - (GetTime() - lastResetTime) + 0.01, "legacy_greeting_cooldown")
         return false, true
     end
     
@@ -463,35 +461,14 @@ function QuestEngine.ProcessLegacyQuestGreeting()
         return false, true
     end
     
-    -- Poll for data if needed (greeting frame visible but no quest data)
+    -- The window is up before its list: not judged yet, so the running look keeps coming back.
     local numActive = GetNumActiveQuests and GetNumActiveQuests() or 0
     local numAvailable = GetNumAvailableQuests and GetNumAvailableQuests() or 0
     
     if (numActive == 0 and numAvailable == 0) and QuestFrameGreetingPanel and QuestFrameGreetingPanel:IsVisible() then
-        if not JustQuest._legacyGreetingPolling then
-            JustQuest._legacyGreetingPolling = true
-            Debug("Legacy greeting - polling for quest data")
-            
-            services.PollForLegacyQuestData(
-                10,
-                function()
-                    JustQuest._legacyGreetingPolling = nil
-                    -- Through the dispatcher, so the list keeps being watched if there is
-                    -- nothing to take in it yet.
-                    services.ScheduleContentCheck(0, "legacy_greeting_data")
-                end,
-                function()
-                    JustQuest._legacyGreetingPolling = nil
-                    Debug("Legacy greeting data timeout")
-                end
-            )
-        end
-        return true  -- the data poll owns the wait
+        return false, true
     end
-    
-    -- Clear polling flag (data available or frame not visible)
-    JustQuest._legacyGreetingPolling = nil
-    
+
     local rawActive, rawAvailable = {}, {}
     for i = 1, numActive do
         local title, isComplete = GetActiveTitle(i)
@@ -661,21 +638,6 @@ function QuestEngine.OnQuestLogUpdate()
 
     if services and services.RecheckOpenDialog then services.RecheckOpenDialog() end
 
-    -- Don't open popup frames if already processing — one deferred re-check. Popups are the
-    -- only thing this handler acts on, so with none there's nothing to defer; and with one
-    -- already pending, a burst of QUEST_LOG_UPDATEs (a turn-in fires several) no longer
-    -- tears down and rebuilds the timer on every event. The re-check re-defers itself while
-    -- still BUSY, so a popup is never dropped (BUSY is bounded by periodic recovery).
-    if safetyEngine and safetyEngine.IsBusy() then
-        if services and GetNumAutoQuestPopUps and GetNumAutoQuestPopUps() > 0
-           and not services.IsScheduled("deferred_onquestlog_update") then
-            Debug("OnQuestLogUpdate deferred: BUSY")
-            local delay = JustQuest.Constants.TIMING.SERVER_SYNC_DELAY
-            services.ScheduleOnce("deferred_onquestlog_update", delay, QuestEngine.OnQuestLogUpdate)
-        end
-        return
-    end
-
     if not (GetNumAutoQuestPopUps and services) then
         return
     end
@@ -683,7 +645,8 @@ function QuestEngine.OnQuestLogUpdate()
     local numPopups = GetNumAutoQuestPopUps()
     if numPopups == 0 then return end
 
-    if DialogInUse(services) or services.IsBlockedForNow() or #pendingAutoComplete > 0 then
+    if (safetyEngine and safetyEngine.IsBusy()) or DialogInUse(services) or services.IsBlockedForNow()
+       or #pendingAutoComplete > 0 then
         return WaitForDialogEnd(services, POPUP_RECHECK)
     end
     

@@ -20,6 +20,7 @@ local pendingContainerUnlock = nil
 local lootWindowOpen = false
 local heldForLoot = false       -- a scan ran while the loot window was up; LOOT_CLOSED reruns it
 local skippedForCombat = false  -- a scan returned early on combat lockdown; PLAYER_REGEN_ENABLED reruns it
+local skippedForWindow = false  -- a scan ran while a vendor, mailbox or trade was open; its close reruns it
 local leftWithLoot = {}  -- [containerKey] = stackCount the player closed the loot window on
 local lastBagUpdateTime = 0
 local bagUpdateCount = 0
@@ -617,6 +618,8 @@ function ContainerEngine.OnBagUpdateDelayed()
         return
     end
     
+    if GetServices().HasInterferingFrame() then skippedForWindow = true end
+
     isProcessing = true
     RunScan(ContainerEngine.OpenBagContainers)
     RunScan(StartBagQuest)
@@ -628,6 +631,18 @@ end
 -- paths return on InCombatLockdown themselves, and re-arm the flag if the fight resumed.
 local function ScanAfterCombat()
     skippedForCombat = false
+    ContainerEngine.OnBagUpdateDelayed()
+end
+
+-- The same for a box that arrived by mail, purchase or trade. If another window is up by now, the
+-- scan sets the flag again; if the last item landed after the close, the sorting pause is still on.
+local function ScanAfterWindow()
+    if IsBagSortingActive() then
+        GetServices().ScheduleOnce("container_after_window",
+            JustQuest.Constants.TIMING.CONTAINER_AFTER_WINDOW, ScanAfterWindow)
+        return
+    end
+    skippedForWindow = false
     ContainerEngine.OnBagUpdateDelayed()
 end
 
@@ -708,6 +723,8 @@ function ContainerEngine.Initialize()
     JustQuest.Core.RegisterEvent(eventFrame, "LOOT_OPENED")
     JustQuest.Core.RegisterEvent(eventFrame, "LOOT_CLOSED")
     JustQuest.Core.RegisterEvent(eventFrame, "PLAYER_REGEN_ENABLED")
+    JustQuest.Core.RegisterEvent(eventFrame, "PLAYER_INTERACTION_MANAGER_FRAME_HIDE")
+    JustQuest.Core.RegisterEvent(eventFrame, "TRADE_CLOSED")
 
     eventFrame:SetScript("OnEvent", function(self, event, ...)
         if event == "BAG_UPDATE_DELAYED" then
@@ -726,6 +743,11 @@ function ContainerEngine.Initialize()
             local services = GetServices()
             if skippedForCombat and services and services.ScheduleOnce then
                 services.ScheduleOnce("container_after_combat", 0.5, ScanAfterCombat)
+            end
+        elseif event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" or event == "TRADE_CLOSED" then
+            if skippedForWindow then
+                GetServices().ScheduleOnce("container_after_window",
+                    JustQuest.Constants.TIMING.CONTAINER_AFTER_WINDOW, ScanAfterWindow)
             end
         end
     end)
@@ -750,6 +772,7 @@ function ContainerEngine.OnDisable()
         services.CancelScheduled("container_periodic_scan")
         services.CancelScheduled("container_confirm")
         services.CancelScheduled("container_after_combat")
+        services.CancelScheduled("container_after_window")
     end
     
     if eventFrame then
@@ -765,6 +788,7 @@ function ContainerEngine.OnDisable()
     lootWindowOpen = false
     heldForLoot = false
     skippedForCombat = false
+    skippedForWindow = false
     leftWithLoot = {}
     lastBagUpdateTime = 0
     bagUpdateCount = 0

@@ -114,14 +114,16 @@ JustQuest.Constants.TIMING = {
     GOSSIP_EVENT_DISPATCH = 0.02,
 
     -- Step delays
-    SERVER_SYNC_DELAY = 0.15,
     QUEST_PUMP_STANDARD = 0.15,
-    GOSSIP_REENTER_COOLDOWN = 0.15,
+    -- Short enough that the fourth look at a greeting (0.14s) is past it: the fifth comes after
+    -- DIALOG_ANSWER_WAIT, with the window already showing.
+    GOSSIP_REENTER_COOLDOWN = 0.12,
     REINTERACT_CHECK_DELAY = 0.15,
     REINTERACT_AFTER_TURNIN = 0.15,
     CONTAINER_SCAN_AFTER_AUTOMATION = 0.25,
     
-    QUEST_ACCEPT_POLL_INTERVAL = 0.05,
+    -- After a teleport closed the dialogs, before looking for one that is open again.
+    STATE_RECOVERY_CHECK = 0.3,
     
     -- A dialog that automation should answer stays out of sight this long; past it, it shows.
     DIALOG_ANSWER_WAIT = 0.2,
@@ -144,10 +146,13 @@ JustQuest.Constants.TIMING = {
     CONTAINER_CLEANUP_INTERVAL = 60,
     CONTAINER_STALE_TIMEOUT = 120,
     CONTAINER_PERIODIC_SCAN = 30,
+    -- After a vendor, mailbox or trade closes: outlasts the 2s pause for bag sorting, which a
+    -- burst of mail or purchases sets off.
+    CONTAINER_AFTER_WINDOW = 2.1,
     
     -- Repump backoff. TOTAL_TIME bounds how long a re-check keeps
     -- polling for server data that lags behind an accept/turn-in/gossip step
-    -- (and how long legacy greeting polling waits) before giving up. A follow-up
+    -- (or behind the window itself) before giving up. A follow-up
     -- quest unlocked by the step just taken can take several seconds to arrive, so
     -- this covers that window — the poll costs three list reads per tick and stops
     -- early the moment the frame closes or the content is handled.

@@ -9,7 +9,7 @@ end
 -- slots: list of { itemID, stackCount, refused }. A refused item is never consumed; any other
 -- loses one from its stack per use unless c.lootWindow holds it open.
 local function Context(slots)
-    local c = { inCombat = false, frames = {}, now = 100, modules = {}, timers = {}, attempts = {}, confirmed = 0, bag = {} }
+    local c = { inCombat = false, frames = {}, now = 100, modules = {}, timers = {}, delays = {}, attempts = {}, confirmed = 0, bag = {} }
     for i, s in ipairs(slots) do
         c.bag[i] = { itemID = s[1], stackCount = s[2], hasLoot = true, refused = s[3] }
     end
@@ -25,7 +25,8 @@ local function Context(slots)
     e.CreateFrame = function()
         local f = {}
         c.frames[#c.frames + 1] = f
-        function f:RegisterEvent() end
+        f.registered = {}
+        function f:RegisterEvent(event) self.registered[event] = true end
         function f:UnregisterEvent() end
         function f:SetScript(_, handler) self.handler = handler end
         function f:UnregisterAllEvents() end
@@ -65,9 +66,10 @@ local function Context(slots)
     e.JustQuestDB = { profile = ns.Constants.DEFAULTS.profile }
     c.modules.Services = {
         Debug = function() end,
-        ValidateAutomationPreconditions = function() return true end,
+        ValidateAutomationPreconditions = function() return not c.window end,
+        HasInterferingFrame = function() return c.window end,
         FreeBagSlots = function() end,
-        ScheduleOnce = function(key, _, callback) c.timers[key] = callback end,
+        ScheduleOnce = function(key, delay, callback) c.timers[key], c.delays[key] = callback, delay end,
         ScheduleRepeating = function() end,
         CancelScheduled = function(key) c.timers[key] = nil end,
         NoteAutomation = function() c.confirmed = c.confirmed + 1 end,
@@ -127,6 +129,82 @@ do
     assert(c.timers.container_after_combat, "the interrupted post-combat scan is rescheduled")
     c.timers.container_after_combat()
     Equal(#c.attempts, 1, "the box opens after the second fight")
+end
+
+-- A box that arrives while a vendor, mailbox or trade is open is opened soon after it closes.
+do
+    for _, closing in ipairs({ "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", "TRADE_CLOSED" }) do
+        local c = Context({ { 600, 1 } })
+        local frame = c:EventFrame()
+        assert(frame.registered[closing], closing .. " is listened for")
+        c.window = "MerchantFrame"
+        for _ = 1, 3 do frame.handler(frame, "BAG_UPDATE_DELAYED") end  -- a burst looks like sorting
+        Equal(#c.attempts, 0, "nothing opens at the window")
+        c.window = nil
+        frame.handler(frame, closing)
+        Equal(#c.attempts, 0, "nor the instant it closes")
+        assert(c.timers.container_after_window, "a scan is scheduled")
+        c.now = c.now + c.delays.container_after_window
+        c.timers.container_after_window()
+        Equal(#c.attempts, 1, "the box opens after " .. closing)
+        c.timers.container_after_window = nil
+        frame.handler(frame, closing)
+        assert(c.timers.container_after_window == nil, "the next close has nothing to bring back")
+    end
+end
+
+-- The last item of a burst lands just after the window closed: the scan waits the pause out.
+do
+    local c = Context({ { 600, 1 } })
+    local frame = c:EventFrame()
+    c.window = "MailFrame"
+    for _ = 1, 3 do frame.handler(frame, "BAG_UPDATE_DELAYED") end
+    c.window = nil
+    frame.handler(frame, "PLAYER_INTERACTION_MANAGER_FRAME_HIDE")
+    c.now = c.now + 0.4
+    frame.handler(frame, "BAG_UPDATE_DELAYED")
+    local scan = c.timers.container_after_window
+    c.timers.container_after_window = nil
+    c.now = c.now + 1.7
+    scan()
+    Equal(#c.attempts, 0, "still paused for sorting")
+    assert(c.timers.container_after_window, "asked for again")
+    c.now = c.now + c.delays.container_after_window
+    c.timers.container_after_window()
+    Equal(#c.attempts, 1, "the box opens once the bags are quiet")
+end
+
+-- Another vendor before the scan runs: still nothing opens, and that one's close brings it back.
+do
+    local c = Context({ { 600, 1 } })
+    local frame = c:EventFrame()
+    c.window = "MerchantFrame"
+    frame.handler(frame, "BAG_UPDATE_DELAYED")
+    frame.handler(frame, "PLAYER_INTERACTION_MANAGER_FRAME_HIDE")
+    c.now = c.now + 3
+    c.timers.container_after_window()
+    Equal(#c.attempts, 0, "no open at the second window")
+    c.timers.container_after_window, c.window = nil, nil
+    frame.handler(frame, "PLAYER_INTERACTION_MANAGER_FRAME_HIDE")
+    c.now = c.now + 3
+    c.timers.container_after_window()
+    Equal(#c.attempts, 1, "the box opens after the second one")
+end
+
+-- A window that held no scan back schedules none, and neither does turning JustQuest off.
+do
+    local c = Context({ { 600, 1 } })
+    local frame = c:EventFrame()
+    frame.handler(frame, "PLAYER_INTERACTION_MANAGER_FRAME_HIDE")
+    assert(c.timers.container_after_window == nil, "every conversation ends with this event")
+    c.window = "MerchantFrame"
+    frame.handler(frame, "BAG_UPDATE_DELAYED")
+    frame.handler(frame, "PLAYER_INTERACTION_MANAGER_FRAME_HIDE")
+    c.engine.OnDisable()
+    assert(c.timers.container_after_window == nil, "disabling cancels it")
+    c.engine.Initialize()
+    frame.handler(frame, "PLAYER_INTERACTION_MANAGER_FRAME_HIDE")
+    assert(c.timers.container_after_window == nil, "and nothing is left over when it is back on")
 end
 
 -- A fight that skipped no scan schedules no post-combat scan.

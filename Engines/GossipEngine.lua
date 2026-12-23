@@ -623,7 +623,6 @@ function GossipEngine.OnGossipShow(snapshot)
 end
 
 function GossipEngine.OnGossipClosed(interactionIsContinuing)
-    JustQuest._legacyGreetingPolling = nil
     state.closedSinceSelect = true
 
     -- Restore frames when the conversation closes. Not when it goes on: the quest page it leads

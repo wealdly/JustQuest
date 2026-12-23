@@ -96,6 +96,7 @@ local function Context()
         ValidateAutomationPreconditions = function() return c.allowed end,
         ScheduleOnce = function(key, _, callback) c.timers[key] = callback end,
         ScheduleRepeating = function() end,
+        HasInterferingFrame = function() end,
         FreeBagSlots = function() return c.free end,
         NoteAutomation = function(kind)
             Equal(kind, "containers")

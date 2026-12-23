@@ -115,6 +115,26 @@ do
     assert(c.timers.delve_tier == nil, "hiding the picker should cancel the pick")
 end
 
+-- Reopened within a few seconds, the picker shows its own last tier again: pick once more. While it
+-- stays open, a repeat is left alone.
+do
+    local c = Context()
+    c:Fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", TIERED_ENTRANCE)
+    c:Run("delve_tier")
+    c.picker.selectedTierInfo = nil
+    c:Fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", TIERED_ENTRANCE)
+    c:Run("delve_tier")
+    assert(c.picker.selectedTierInfo == nil, "not picked twice in one opening")
+    c:Fire("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", 1)
+    c:Fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", TIERED_ENTRANCE)
+    c:Run("delve_tier")
+    assert(c.picker.selectedTierInfo == nil, "another window closing changes nothing")
+    c:Fire("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", TIERED_ENTRANCE)
+    c:Fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", TIERED_ENTRANCE)
+    c:Run("delve_tier")
+    assert(c.picker.selectedTierInfo and c.picker.selectedTierInfo.tier == 3, "picked again after reopening")
+end
+
 -- An active run locks the picker to its own tier: never select a different one.
 do
     local c = Context()
