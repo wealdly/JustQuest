@@ -1,8 +1,8 @@
 ## Interface: 120107, 16001
-## Title: JustQuest |cff00ff00v4.2.2|r
+## Title: JustQuest |cff00ff00v4.3.0|r
 ## Notes: Automates quest acceptance, turn-in, gossip selection, reward picking, and required quest-loot containers
 ## Author: wealdly
-## Version: 4.2.2
+## Version: 4.3.0
 ## License: GPL-3.0-or-later
 ## IconTexture: Interface/Icons/INV_Misc_Book_09
 ## SavedVariables: JustQuestDB, JustQuestCapture
