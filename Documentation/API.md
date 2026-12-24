@@ -52,6 +52,14 @@ piece is an upgrade. `pawnPercentUpgrade` is relative to the replaced item and i
 matches, so `pawnPercentUpgrade * baselineScore` is not a usable cross-slot gain (it is 0 for an
 empty slot). Ranking by real gain needs a new field from JustGear.
 
+## Consumed: `JustShare.API.IsPicked(guid)`
+
+Read by [Engines/QuestEngine.lua](../Engines/QuestEngine.lua) (`IsPicked`, used by `OnQuestDetail`)
+when `quest.acceptPicked` is on and `quest.acceptEscort` is off. `true` means the member is ticked in
+JustShare's window, and the quest they share is accepted. Anything else (another return, an error, no
+JustShare, a sharer whose GUID is secret) leaves it to the player. Escort quests
+(`QUEST_ACCEPT_CONFIRM`) are not covered: that event gives a name, not a GUID.
+
 ## Read by siblings: old keys in `JustQuestDB`
 
 JustQuest no longer has defaults for these, but must not delete them from its saved variables:
