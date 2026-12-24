@@ -86,6 +86,19 @@ do
     assert(q.rewards.order > q.party.order, "later groups come after the split")
 end
 
+-- The option for people ticked in JustShare shows only with JustShare, and greys out when the
+-- option for everyone already covers it.
+do
+    local option = Context().args.quests.args.party.args.acceptPicked
+    Equal(option.hidden(), true, "no JustShare")
+    local c = Context(false, { JustShare = {} })
+    option = c.args.quests.args.party.args.acceptPicked
+    Equal(option.hidden(), false, "with JustShare")
+    Equal(option.disabled() or false, false)
+    c.stored["quest.acceptEscort"] = true
+    Equal(option.disabled(), true, "everyone is accepted already")
+end
+
 -- Blocked Quests input: bad and duplicate entries say why nothing was added.
 do
     local c = Context()

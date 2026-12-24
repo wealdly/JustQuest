@@ -720,9 +720,24 @@ local function IsSharedByPlayer()
 end
 
 -- Answered when the window opens: the sharer can be out of range by the time it is acted on.
-local sharedOfferID
+local sharedOfferID, sharedOfferBy
+local function SharerGUID()
+    local guid = UnitGUID("questnpc")
+    if not GetServices().IsSecret(guid) then return guid end
+end
+
 function QuestEngine.NoteOffer()
     sharedOfferID = IsSharedByPlayer() and GetQuestID and GetQuestID() or nil
+    sharedOfferBy = sharedOfferID and SharerGUID() or nil
+end
+
+-- Whether the member is ticked in JustShare. No JustShare, no readable GUID or no answer is a no.
+local function IsPicked(guid)
+    local justShare = rawget(_G, "JustShare")
+    local api = type(justShare) == "table" and rawget(justShare, "API")
+    if not guid or type(api) ~= "table" or type(api.IsPicked) ~= "function" then return false end
+    local ok, picked = pcall(api.IsPicked, guid)
+    return ok and picked == true
 end
 
 -- A picked quest's window is up, so the pick is no longer in flight. Any window: a repeatable
@@ -798,7 +813,8 @@ function QuestEngine.OnQuestDetail()
     local autoAccept = QuestGetAutoAccept and QuestGetAutoAccept()
     if not autoAccept and (sharedOfferID == questID or IsSharedByPlayer()) then
         local config = GetConfig()
-        if not (config and config.Get("quest", "acceptEscort")) then
+        if not (config and (config.Get("quest", "acceptEscort")
+                or config.Get("quest", "acceptPicked") and IsPicked(SharerGUID() or sharedOfferBy))) then
             Debug(string.format("Shared quest left for you: %s (ID: %d)", questTitle, questID))
             LeaveForPlayer("quest_detail_shared_off")
             return

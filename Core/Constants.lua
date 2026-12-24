@@ -232,6 +232,7 @@ JustQuest.Constants.DEFAULTS = {
         quest = {
             enabled = true,
             acceptEscort = false,
+            acceptPicked = false,
             acceptPvP = false,
             acceptRepeatable = true,
             acceptTrade = true,

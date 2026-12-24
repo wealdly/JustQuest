@@ -33,7 +33,7 @@ JustQuest is designed to be safe by default - it won't blindly click through eve
 - **Teleports, portals and skips** - Never picked for you; a menu that holds one is left to you unless it also has a quest option or one you whitelisted. The game's own gossip cost and code prompts are never answered
 - **Blacklisted content** - Built-in lists of quests and gossip options that are never picked for you, plus your own
 - **PvP quests** - Skipped unless explicitly enabled
-- **Quests shared by other players** - Left for you to accept unless you turn on Accept Shared Group Quests
+- **Quests shared by other players** - Left for you to accept unless you turn on Accept Shared Group Quests, or the option for just the people you ticked in JustShare
 - **ForceGossip NPCs** - Menus the server marks "show the player" are left to you when they have several options (whitelisted options are the deliberate exception)
 - **Reward and event options** - Dialog options that grant items, cast a spell, or play a cinematic are left for you
 - **Encounter starters** - Dialog exploration stands down in group instances, where the one conversation option is often "begin the fight"
@@ -79,7 +79,7 @@ Quest and NPC windows JustQuest is answering stay out of sight. One appears as s
 JustQuest sticks to quests and NPCs. These separate addons cover the rest, and each works without the others:
 
 - **JustGear** - gear upgrade advice and gear scoring (`/jgear`); JustQuest uses it to compare gear rewards
-- **JustShare** - shares your quests with your party (`/jshare`)
+- **JustShare** - shares your quests with your party (`/jshare`); JustQuest can accept the quests shared by people you ticked there
 - **JustPawn** - Pawn adjustments, including Item Level as a stat your Pawn scales can weight
 
 ## Installation

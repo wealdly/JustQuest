@@ -509,6 +509,18 @@ local function CreateQuestOptions()
                         width = "full",
                         order = 1,
                     }),
+                    acceptPicked = Bind("quest", "acceptPicked", {
+                        type = "toggle",
+                        name = "Accept Quests Shared by People Ticked in JustShare",
+                        desc = "Accept quests shared with you by the party members you ticked in JustShare's window "
+                            .. "(/jshare). Quests anyone else shares, and escort quests, are left for you to answer. "
+                            .. "The other quest settings and your blocked list still apply.",
+                        width = "full",
+                        order = 2,
+                        hidden = function() return not rawget(_G, "JustShare") end,
+                        -- Accept Shared Group Quests covers everyone.
+                        disabled = function() return Config.Get("quest", "acceptEscort") end,
+                    }),
                 }
             },
             rewards = {

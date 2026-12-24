@@ -520,6 +520,7 @@ local function Offered(giver, setting, options)
         c.env.CloseQuest = function() c.closed = true end
     end
     if options.blocked then c.blocked[c.id] = true end
+    if options.setup then options.setup(c) end
     c.quest.OnQuestDetail()
     Equal(c.safety.IsBusy(), false)
     return c.calls.accept, c
@@ -529,6 +530,55 @@ Test("a quest a group member shares follows Accept Shared Group Quests", functio
     Equal(Offered("member", nil), 0)
     Equal(Offered("member", true), 1)
     Equal(Offered("member", true, { blocked = true }), 0)
+end)
+local function OfferedByTicked(giver, isPicked, options)
+    options = options or {}
+    options.setup = function(c)
+        c.config.quest.acceptPicked = options.off == nil
+        c.env.JustShare = isPicked ~= nil and { API = { IsPicked = isPicked } } or nil
+    end
+    return (Offered(giver, options.anyone or false, options))
+end
+Test("a shared quest from someone ticked in JustShare is accepted, from others left", function()
+    local function Ticked(guid) return guid == "Player-2" end
+    local function Other(guid) return guid == "Player-3" end
+    Equal(OfferedByTicked("member", Ticked), 1)
+    Equal(OfferedByTicked("member", Other), 0)
+    Equal(OfferedByTicked("member", Other, { anyone = true }), 1)
+    Equal(OfferedByTicked("member", Ticked, { off = true }), 0)
+    Equal(OfferedByTicked("member", Ticked, { blocked = true }), 0)
+end)
+Test("a sharer who can't be identified, or no answer from JustShare, leaves the quest", function()
+    local passedSecret = false
+    local function Ticked(guid)
+        passedSecret = passedSecret or guid == SECRET
+        return guid == "Player-2"
+    end
+    Equal(OfferedByTicked("secret", Ticked), 0)
+    Equal(OfferedByTicked("someone", Ticked), 0)
+    Equal(passedSecret, false)
+    Equal(OfferedByTicked("member", nil), 0)
+    Equal(OfferedByTicked("member", function() error("broken") end), 0)
+    Equal(OfferedByTicked("member", function() return "yes" end), 0)
+    Equal(OfferedByTicked("member", 5), 0)
+end)
+Test("a ticked sharer who has gone out of range since the window opened still counts", function()
+    local c = Context()
+    c.config.quest.acceptPicked = true
+    c.env.issecretvalue = function() return false end
+    c.env.IsInGroup = function() return true end
+    c.env.JustShare = { API = { IsPicked = function(guid) return guid == "Player-2" end } }
+    local giver = "Player-2"
+    c.env.UnitIsPlayer = function() return giver ~= nil end
+    c.env.UnitIsUnit = function() return false end
+    c.env.UnitGUID = function(unit) return unit == "player" and "Player-1" or giver end
+    c.quest.NoteOffer()
+    giver = nil
+    c.quest.OnQuestDetail()
+    Equal(c.calls.accept, 1)
+    giver = "Player-3"  -- the same quest again, from someone else
+    c.quest.OnQuestDetail()
+    Equal(c.calls.accept, 1)
 end)
 Test("quests from NPCs, items and areas do not depend on the shared quest setting", function()
     Equal(Offered("npc", false), 1)      -- also what a missing giver reads as
