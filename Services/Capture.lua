@@ -273,13 +273,18 @@ local function OpenWindow(kind, name, menu)
     if lastWhy and lastWhy.at == talk.window.at then talk.window.why = lastWhy.why end
 end
 
-local function OpenMenu()
+-- Another quest giver's window is another conversation, however soon it opens.
+local function EndOtherTalk()
     local gossipEngine = GetGossipEngine()
     local npc = GetServices().SafeCall(UnitGUID, "npc")
     if talk and talk.guid and npc and gossipEngine and gossipEngine.SameNPC
        and not gossipEngine.SameNPC(npc, talk.guid) then
         CloseTalk()
     end
+end
+
+local function OpenMenu()
+    EndOtherTalk()
     OpenWindow("menu", "menu", Lists())
 end
 
@@ -438,6 +443,9 @@ local function InstallHooks()
         local function after(...)
             if not session then return end
             Booked(name, function(...)
+                -- Before anything is described: an engine can answer a quest window before its
+                -- event reaches this recorder, and describing the step opens that window here.
+                EndOtherTalk()
                 local what = describe(...)
                 if what then Step(what, Actor()) end
             end, ...)
@@ -515,6 +523,7 @@ local function EngineLine(module, message)
         RecordError(text)
         return
     end
+    if text:find("Quest: Follow-up cue", 1, true) then NoteOutcome("hint shown") end
     NoteOtherLine(module, tostring(message), text)
 
     local why = module == "State" and text:match("%-> IDLE %((.-)%)")
@@ -531,6 +540,7 @@ function Capture.OnEngineLine(module, message)
 end
 
 local function QuestWindow(kind)
+    EndOtherTalk()
     OpenWindow(kind, CurrentQuest(kind .. " window"))
 end
 
@@ -555,7 +565,10 @@ handlers.GOSSIP_SHOW = OpenMenu
 function handlers.GOSSIP_OPTIONS_REFRESHED()
     if talk and talk.window and talk.window.menu then talk.window.menu = Lists() end
 end
-function handlers.QUEST_GREETING() OpenWindow("greeting", "quest list") end
+function handlers.QUEST_GREETING()
+    EndOtherTalk()
+    OpenWindow("greeting", "quest list")
+end
 function handlers.QUEST_DETAIL() QuestWindow("offer") end
 function handlers.QUEST_PROGRESS() QuestWindow("progress") end
 function handlers.QUEST_COMPLETE()

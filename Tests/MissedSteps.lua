@@ -1574,6 +1574,59 @@ do  -- a conversation automation handled is one row, and nothing goes to chat
     Check("...and no detail", #w:Rows("LOG") + #w:Rows("MENU"), 0)
     Check("...and no chat lines", #w.printed, chat)
 end
+do  -- quest givers talked to back to back are two conversations, also without a menu between them
+    local w = Recorded()
+    w.capture.SetEnabled(true)
+    w:Panel("QUEST_DETAIL", 1)
+    w.inLog[1] = true
+    w:ClosePanel()
+    w:Fire("QUEST_ACCEPTED", 1)
+    w.services.Debug("Quest", "Follow-up cue: Next quest ready")
+    w:Wait(1)
+    w.npc = "npc-B"
+    w:Panel("QUEST_DETAIL", 2)
+    w.inLog[2] = true
+    w:ClosePanel()
+    w:Fire("QUEST_ACCEPTED", 2)
+    w:Wait(20)
+    local first, second = w:Rows("TALK")[1] or "", w:Rows("TALK")[2] or ""
+    Check("two quest givers: two rows", #w:Rows("TALK"), 2)
+    Check("...the first quest in the first", first:find("accepted 1", 1, true) ~= nil and not first:find("accepted 2", 1, true), true)
+    Check("...the second in the second", second:find("accept 2", 1, true) ~= nil and second:find("accepted 2", 1, true) ~= nil, true)
+    Check("...and a hint shown is noted", first:find("=> hint shown", 1, true) ~= nil, true)
+    Check("...both handled", first:find("[ok]", 1, true) ~= nil and second:find("[ok]", 1, true) ~= nil, true)
+end
+do  -- ...with a hand-in or a quest list at the second one too
+    local function Next(open)
+        local w = Recorded()
+        w.e.GetQuestReward = function() end
+        w.capture.SetEnabled(true)
+        w:Panel("QUEST_DETAIL", 1)
+        w.inLog[1] = true
+        w:ClosePanel()
+        w:Fire("QUEST_ACCEPTED", 1)
+        w:Wait(1)
+        w.npc = "npc-B"
+        open(w)
+        w:Wait(20)
+        Check("the first quest giver's row stays clean", (w:Rows("TALK")[1] or ""):find("[ok]", 1, true) ~= nil
+            and not w:Rows("TALK")[1]:find("left", 1, true), true)
+        return w:Rows("TALK")[2] or ""
+    end
+    local refused = Next(function(w)
+        w.questID = 2
+        w.e.GetQuestReward(0)  -- the engine answers before the recorder hears the page
+        w:Fire("CHAT_MSG_SYSTEM", "You are not eligible.")
+        w:Fire("QUEST_FINISHED")
+    end)
+    Check("a refusal there is kept", refused:find('refused: "You are not eligible."', 1, true) ~= nil, true)
+    local list = Next(function(w)
+        w.e.GetNumActiveQuests = function() return 0 end
+        w:Fire("QUEST_GREETING")
+        w:Fire("QUEST_FINISHED")
+    end)
+    Check("a quest list there is its own row", list:find("left quest list", 1, true) ~= nil, true)
+end
 do  -- full bags reach the reward engine
     local w = World()
     local full, changed = 0, 0

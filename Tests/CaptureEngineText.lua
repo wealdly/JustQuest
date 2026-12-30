@@ -20,6 +20,7 @@ local TEXTS = {
     { "DispatchContent skipped: ", "Services/Services.lua" },
     { "HALT: ", "Engines/RewardEngine.lua" },
     { "QUEST_DETAIL blocked by ", "Engines/QuestEngine.lua", "QUEST_DETAIL (blocked by " },
+    { "Follow-up cue", "Engines/QuestEngine.lua" },
     { "Popup ", "Engines/QuestEngine.lua" },
     { '"%s -> %s (%s)"', "Engines/SafetyEngine.lua", "-> IDLE" },
 }

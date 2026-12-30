@@ -1245,6 +1245,7 @@ function QuestEngine.OnQuestTurnedInSuccess(questID)
     end
 
     QuestEngine.WatchForFollowUp()
+    QuestEngine.HintBehindBreadcrumb(questID)
 end
 
 -- ============================================================
@@ -1263,14 +1264,19 @@ local FOLLOWUP_CHECK_INTERVAL = 1.5
 -- or false while the client hasn't loaded the map's list yet. known: those not to hint at; set
 -- once an accept is involved, a turn-in alone hints at any.
 local followUp = nil
+local behindBreadcrumb = nil  -- the quest HintBehindBreadcrumb is about to hint at
 local offersRequestedAt = 0
 local OFFERS_REFRESH = 2  -- seconds between requests as quest windows open
 
+local function FollowUpCueOn()
+    local services, config = GetServices(), GetConfig()
+    return services and config and services.IsAutomationEnabled()
+        and config.Get("quest", "followUpCue") ~= false
+end
+
 -- The map the hint can look at, or nil when it is off or there is none.
 local function FollowUpMap()
-    local services, config = GetServices(), GetConfig()
-    if not (services and config and services.IsAutomationEnabled()) then return end
-    if config.Get("quest", "followUpCue") == false then return end
+    if not FollowUpCueOn() then return end
     if not (C_QuestLine and C_QuestLine.GetAvailableQuestLines and C_Map and C_Map.GetBestMapForUnit) then return end
     local ok, mapID = pcall(C_Map.GetBestMapForUnit, "player")
     return ok and mapID or nil
@@ -1321,7 +1327,8 @@ local function ShowFollowUpCue(title)
     local key = GetBindingKey and GetBindingKey("INTERACTTARGET")
     local how = key and ("press " .. ((GetBindingText and GetBindingText(key)) or key))
                 or "talk to them again"
-    local msg = string.format("Next quest ready: %s — %s", title or "?", how)
+    local msg = title and string.format("Next quest ready: %s — %s", title, how)
+        or string.format("Next quest ready — %s", how)
     if UIErrorsFrame then UIErrorsFrame:AddMessage(msg, 1, 0.82, 0) end  -- the game's own yellow info line
     Debug("Follow-up cue: " .. msg)
 end
@@ -1349,6 +1356,9 @@ local function FollowUpTick()
             local _, actionable = QuestEngine.GetActionableQuests({}, offers)
             if actionable[1] then
                 ShowFollowUpCue(actionable[1].title)
+                if actionable[1].questID == behindBreadcrumb then
+                    services.CancelScheduled("quest_breadcrumb_hint")
+                end
                 followUp = nil
                 return
             end
@@ -1357,6 +1367,28 @@ local function FollowUpTick()
     -- Checked after looking: timers fire a little late, and the last look would be lost.
     if GetTime() >= st.deadline then followUp = nil return end
     services.ScheduleOnce("quest_followup_watch", FOLLOWUP_CHECK_INTERVAL, FollowUpTick)
+end
+
+-- A breadcrumb's hidden quest is known from the data, so this one waits for no map list: only
+-- long enough to see that the game did not reopen the quest giver after all.
+local BREADCRUMB_HINT_DELAY = 0.7  -- it reopened at most 0.66s after the hand-in was sent
+
+function QuestEngine.HintBehindBreadcrumb(questID)
+    if not JustQuest.Constants.IS_FOREVER then return end  -- the data is Forever's
+    local hidden = JustQuest.Database and JustQuest.Database.BREADCRUMBS
+        and JustQuest.Database.BREADCRUMBS[questID]
+    if not hidden then return end
+    behindBreadcrumb = hidden[1]
+    GetServices().ScheduleOnce("quest_breadcrumb_hint", BREADCRUMB_HINT_DELAY, function()
+        local services = GetServices()
+        if not FollowUpCueOn() or services.IsInteractionFrameOpen() then return end
+        local nextID, level = hidden[1], hidden[2]
+        if UnitLevel("player") < level then return end
+        local _, actionable = QuestEngine.GetActionableQuests({}, { { questID = nextID } })
+        if not actionable[1] then return end
+        ShowFollowUpCue(services.SafeCall(C_QuestLog.GetTitleForQuestID, nextID))
+        followUp = nil  -- said: the map watch would say it again
+    end)
 end
 
 -- After an accept, other quest givers' offers beside you are no news: only quests not on offer

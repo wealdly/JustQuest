@@ -997,6 +997,73 @@ Test("a turn-in counts every quest beside you, also during an accept's watch", f
     c:Advance(1.5)
     Equal(#c.cues, 1)
 end)
+-- Raven Hill (163) hides Jitters' Growling Gut (5, level 17) until it is handed in.
+local function BreadcrumbContext(forever)
+    local c = FollowUpContext()
+    c.Load("Database\\Breadcrumbs.lua")
+    c.ns.Constants.IS_FOREVER = forever ~= false
+    c.level, c.open = 17, false
+    c.env.UnitLevel = function() return c.level end
+    c.env.C_QuestLog.GetTitleForQuestID = function() return c.title end
+    c.services.IsInteractionFrameOpen = function() return c.open end
+    return c
+end
+Test("a breadcrumb's hidden quest is hinted at soon after the hand-in", function()
+    local c = BreadcrumbContext()
+    c.title = "Jitters' Growling Gut"
+    c.quest.OnQuestTurnedInSuccess(163)
+    c:Advance(0.6)
+    Equal(#c.cues, 0, "the game may still reopen the quest giver")
+    c:Advance(0.2)
+    Equal(#c.cues, 1)
+    assert(c.cues[1]:find("Jitters' Growling Gut", 1, true), c.cues[1])
+    c:Offer(5)
+    for _ = 1, 6 do c:Advance(1) end
+    Equal(#c.cues, 1, "said once, also when the map lists it later")
+end)
+Test("a breadcrumb's quest the map hinted at first is not hinted at again", function()
+    local c = BreadcrumbContext()
+    c:Offer(5)
+    c.quest.OnQuestTurnedInSuccess(163)
+    c:Advance(0.5)
+    Equal(#c.cues, 1)
+    c:Advance(0.5)
+    Equal(#c.cues, 1)
+end)
+Test("the breadcrumb hint needs neither the map's quest list nor a loaded title", function()
+    local c = BreadcrumbContext()
+    c.env.C_QuestLine, c.env.C_Map = nil, nil
+    c.quest.OnQuestTurnedInSuccess(163)
+    c:Advance(0.8)
+    Equal(#c.cues, 1)
+    assert(not c.cues[1]:find("?", 1, true), c.cues[1])
+end)
+Test("no breadcrumb hint when there is nothing to go back for", function()
+    local cases = {
+        reopened = function(c) c.open = true end,
+        ["level too low"] = function(c) c.level = 16 end,
+        ["already taken"] = function(c) c.env.C_QuestLog.IsOnQuest = function(id) return id == 5 end end,
+        ["already done"] = function(c) c.env.C_QuestLog.IsQuestFlaggedCompleted = function(id) return id == 5 end end,
+        blocked = function(c) c.blocked[5] = true end,
+        ["hint off"] = function(c) c.config.quest.followUpCue = false end,
+        ["automation off"] = function(c) c.enabled = false end,
+    }
+    for name, change in pairs(cases) do
+        local c = BreadcrumbContext()
+        change(c)
+        c.quest.OnQuestTurnedInSuccess(163)
+        c:Advance(0.8)
+        Equal(#c.cues, 0, name)
+    end
+    local retail = BreadcrumbContext(false)
+    retail.quest.OnQuestTurnedInSuccess(163)
+    retail:Advance(0.8)
+    Equal(#retail.cues, 0, "Retail")
+    local other = BreadcrumbContext()
+    other.quest.OnQuestTurnedInSuccess(124)
+    other:Advance(0.8)
+    Equal(#other.cues, 0, "a chain the game reopens for")
+end)
 Test("the last look comes at 5 seconds, late timers included, and none after", function()
     for _, after in ipairs({ false, true }) do
         local c = FollowUpContext()
