@@ -1,21 +1,24 @@
--- Breadcrumbs.lua - quests that only send you to an NPC and hide the quest waiting there
+-- Breadcrumbs.lua - quests that hide the next quest of the NPC they are handed in to
 
 local ADDON_NAME, JustQuest = ...
 
 JustQuest.Database = JustQuest.Database or {}
 
--- WoW Forever: [breadcrumb] = { quest it leads to, level that quest needs }.
--- The quest it leads to is hidden while the breadcrumb is in the log, and the game looks for the
--- NPC's next quest just before it shows up again. So the NPC does not reopen after the hand-in, as
--- it does for other quest chains, and QuestEngine says to talk to them again.
--- Only pairs where the breadcrumb is handed in to the NPC that starts the other quest, and that
--- quest needs nothing else done first. From QuestieDB's breadcrumb field.
+-- WoW Forever: [quest] = { quest it hides, level that one needs, and so on }.
+-- Mostly breadcrumbs: quests that only send you to an NPC. The other quest is hidden while this one
+-- is in the log, and the game can look for the NPC's next quest before it shows up again. The NPC
+-- then does not reopen after the hand-in, as it does for other quest chains, and QuestEngine says
+-- to talk to them again.
+-- Only pairs where the quest is handed in to the NPC that starts the other one, and that one needs
+-- nothing else done first. From QuestieDB's breadcrumbs and disabledByQuest fields.
 JustQuest.Database.BREADCRUMBS = {
     [163] = { 5, 17 }, -- Raven Hill: Jitters' Growling Gut
     [164] = { 95, 20 }, -- Deliveries to Sven: Sven's Revenge
     [165] = { 148, 20 }, -- The Hermit: Supplies from Darkshire
     [235] = { 6383, 20 }, -- The Ashenvale Hunt: The Ashenvale Hunt
+    [333] = { 334, 1 }, -- Harlan Needs a Resupply: Package for Thurman
     [363] = { 364, 1 }, -- Rude Awakening: The Mindless Ones
+    [420] = { 287, 7 }, -- Senir's Observations: Frostmane Hold
     [428] = { 429, 10 }, -- Lost Deathstalkers: Wild Hearts
     [436] = { 297, 13 }, -- Ironband's Excavation: Gathering Idols
     [463] = { 276, 20 }, -- The Greenwarden: Tramping Paws
@@ -32,15 +35,20 @@ JustQuest.Database.BREADCRUMBS = {
     [742] = { 6383, 20 }, -- The Ashenvale Hunt: The Ashenvale Hunt
     [752] = { 753, 1 }, -- A Humble Task: A Humble Task
     [763] = { 767, 3 }, -- Rites of the Earthmother: Rite of Vision
+    [805] = { 808, 4, 823, 4, 826, 4 }, -- Report to Sen'jin Village: Minshina's Skull; Report to Orgnil; Zalazane
     [860] = { 844, 10 }, -- Sergra Darkthorn: Plainstrider Menace
     [886] = { 870, 10 }, -- The Barrens Oases: The Forgotten Pools
     [936] = { 3761, 47 }, -- Assisting Arch Druid Runetotem: Un'Goro Soil
+    [968] = { 971, 18 }, -- The Powers Below: Knowledge in the Deeps
+    [997] = { 918, 4, 919, 4 }, -- Denalan's Earth: Timberling Seeds; Timberling Sprouts
     [1036] = { 4621, 55 }, -- Avast Ye, Scallywag: Avast Ye, Admiral!
     [1056] = { 1057, 20 }, -- Journey to Stonetalon Peak: Reclaiming the Charred Vale
     [1061] = { 1062, 13 }, -- The Spirits of Stonetalon: Goblin Invaders
     [1097] = { 353, 9 }, -- Elmore's Task: Stormpike's Delivery
     [1130] = { 1131, 20 }, -- Melor Sends Word: Steelsnap
-    [1132] = { 1133, 18 }, -- Fiora Longears: Journey to Astranaar
+    [1132] = { 1133, 18, 1135, 25 }, -- Fiora Longears: Journey to Astranaar; Highperch Venom
+    [1133] = { 1008, 14 }, -- Journey to Astranaar: The Zoram Strand
+    [1179] = { 1105, 28 }, -- The Brassbolts Brothers: Hardened Shells
     [1198] = { 1200, 18 }, -- In Search of Thaelrid: Blackfathom Villainy
     [1260] = { 1204, 33 }, -- Morgan Stern: Mudrock Soup and Bugs
     [1301] = { 1302, 30 }, -- James Hyal: James Hyal
@@ -133,6 +141,7 @@ JustQuest.Database.BREADCRUMBS = {
     [5926] = { 5922, 10 }, -- Heeding the Call: Moonglade
     [5927] = { 5922, 10 }, -- Heeding the Call: Moonglade
     [5928] = { 5922, 10 }, -- Heeding the Call: Moonglade
+    [5961] = { 6022, 54, 6042, 54, 6133, 54 }, -- The Champion of the Banshee Queen: To Kill With Purpose; Un-Life's Little Annoyances; The Ranger Lord's Behest
     [6065] = { 6061, 10 }, -- The Hunter's Path: Taming the Beast
     [6066] = { 6061, 10 }, -- The Hunter's Path: Taming the Beast
     [6067] = { 6061, 10 }, -- The Hunter's Path: Taming the Beast
@@ -184,6 +193,8 @@ JustQuest.Database.BREADCRUMBS = {
     [8874] = { 8867, 1 }, -- The Lunar Festival: Lunar Fireworks
     [8875] = { 8867, 1 }, -- The Lunar Festival: Lunar Fireworks
     [9063] = { 9052, 50 }, -- Torwa Pathfinder: Bloodpetal Poison
+    [9415] = { 9419, 1 }, -- Report to Marshal Bluewall: Scouring the Desert
+    [9416] = { 9422, 1 }, -- Report to General Kirika: Scouring the Desert
     [95737] = { 95647, 24 }, -- Seeking Caitlin: Lost in the Thicket Things
     [96408] = { 96392, 9 }, -- A Visitor to Dun Morogh: Farsen's Watch
     [96627] = { 95998, 4 }, -- The Adventurer: The Great Outdoors

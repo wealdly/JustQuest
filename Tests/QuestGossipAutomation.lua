@@ -1038,6 +1038,48 @@ Test("the breadcrumb hint needs neither the map's quest list nor a loaded title"
     Equal(#c.cues, 1)
     assert(not c.cues[1]:find("?", 1, true), c.cues[1])
 end)
+Test("a delivery that hides the next quest is hinted at too, without being a breadcrumb", function()
+    local c = BreadcrumbContext()
+    c.level, c.title = 1, "Package for Thurman"
+    c.quest.OnQuestTurnedInSuccess(333)
+    c:Advance(0.8)
+    Equal(#c.cues, 1)
+    assert(c.cues[1]:find("Package for Thurman", 1, true), c.cues[1])
+end)
+Test("of several quests hidden by one, any that can be taken is worth a single hint", function()
+    local function Titled(level)
+        local c = BreadcrumbContext()
+        c.level = level
+        c.env.C_QuestLog.GetTitleForQuestID = function(id) return "quest " .. id end
+        return c
+    end
+    local hidden = Titled(60).ns.Database.BREADCRUMBS[805]
+    assert(#hidden >= 4 and #hidden % 2 == 0, "805 hides several")
+    local c = Titled(60)
+    c.blocked[hidden[1]] = true
+    c.quest.OnQuestTurnedInSuccess(805)
+    c:Advance(0.8)
+    Equal(#c.cues, 1)
+    assert(c.cues[1]:find("quest " .. hidden[3], 1, true), c.cues[1])
+    c = Titled(60)
+    c:Offer(hidden[3])
+    c.quest.OnQuestTurnedInSuccess(805)
+    c:Advance(1)
+    Equal(#c.cues, 1, "the map hinted at one of them first")
+    c = Titled(60)
+    c.quest.OnQuestTurnedInSuccess(805)
+    c:Advance(0.3)
+    c.quest.NoteWindowOpened()  -- reopened, and closed again by the accept
+    c:Advance(1)
+    Equal(#c.cues, 0, "the quest giver did reopen")
+    for level, cues in pairs({ [24] = 0, [25] = 1 }) do
+        c = Titled(level)
+        c.blocked[1133] = true
+        c.quest.OnQuestTurnedInSuccess(1132)
+        c:Advance(0.8)
+        Equal(#c.cues, cues, "each has its own level: " .. level)
+    end
+end)
 Test("no breadcrumb hint when there is nothing to go back for", function()
     local cases = {
         reopened = function(c) c.open = true end,

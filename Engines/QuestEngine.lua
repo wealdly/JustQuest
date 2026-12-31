@@ -745,6 +745,7 @@ end
 function QuestEngine.NoteWindowOpened()
     local questID = GetQuestID and GetQuestID()
     if questID then recentAcceptAttempts[questID] = nil end
+    GetServices().CancelScheduled("quest_breadcrumb_hint")  -- the quest giver did reopen
     QuestEngine.RefreshOffers()
 end
 
@@ -1264,7 +1265,7 @@ local FOLLOWUP_CHECK_INTERVAL = 1.5
 -- or false while the client hasn't loaded the map's list yet. known: those not to hint at; set
 -- once an accept is involved, a turn-in alone hints at any.
 local followUp = nil
-local behindBreadcrumb = nil  -- the quest HintBehindBreadcrumb is about to hint at
+local behindBreadcrumb = {}  -- [questID] = true: what HintBehindBreadcrumb is about to hint at
 local offersRequestedAt = 0
 local OFFERS_REFRESH = 2  -- seconds between requests as quest windows open
 
@@ -1356,7 +1357,7 @@ local function FollowUpTick()
             local _, actionable = QuestEngine.GetActionableQuests({}, offers)
             if actionable[1] then
                 ShowFollowUpCue(actionable[1].title)
-                if actionable[1].questID == behindBreadcrumb then
+                if behindBreadcrumb[actionable[1].questID] then
                     services.CancelScheduled("quest_breadcrumb_hint")
                 end
                 followUp = nil
@@ -1378,15 +1379,18 @@ function QuestEngine.HintBehindBreadcrumb(questID)
     local hidden = JustQuest.Database and JustQuest.Database.BREADCRUMBS
         and JustQuest.Database.BREADCRUMBS[questID]
     if not hidden then return end
-    behindBreadcrumb = hidden[1]
+    behindBreadcrumb = {}
+    for i = 1, #hidden, 2 do behindBreadcrumb[hidden[i]] = true end
     GetServices().ScheduleOnce("quest_breadcrumb_hint", BREADCRUMB_HINT_DELAY, function()
         local services = GetServices()
         if not FollowUpCueOn() or services.IsInteractionFrameOpen() then return end
-        local nextID, level = hidden[1], hidden[2]
-        if UnitLevel("player") < level then return end
-        local _, actionable = QuestEngine.GetActionableQuests({}, { { questID = nextID } })
+        local offers = {}
+        for i = 1, #hidden, 2 do
+            if UnitLevel("player") >= hidden[i + 1] then offers[#offers + 1] = { questID = hidden[i] } end
+        end
+        local _, actionable = QuestEngine.GetActionableQuests({}, offers)
         if not actionable[1] then return end
-        ShowFollowUpCue(services.SafeCall(C_QuestLog.GetTitleForQuestID, nextID))
+        ShowFollowUpCue(services.SafeCall(C_QuestLog.GetTitleForQuestID, actionable[1].questID))
         followUp = nil  -- said: the map watch would say it again
     end)
 end
