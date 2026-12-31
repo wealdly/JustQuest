@@ -196,13 +196,15 @@ unverified. The list loads on request (`RequestQuestLinesForMap`), so it is aske
 windows open; if it is still empty at the accept, the first list to arrive counts as old, and a
 quest already in it gets no hint.
 
-On Forever the NPC never reopens after a **breadcrumb** (a quest that only sends you to the NPC and
-hides that NPC's own quest while it is in the log). Recorded 28 to 30 December 2026: the next quest
-came by itself after 28 of 28 other hand-ins, within 0.66s, and after neither of the two breadcrumbs
-(163 Raven Hill, 164 Deliveries to Sven), where the player had to click again. Waiting longer or
-answering faster changes nothing. `HintBehindBreadcrumb` therefore hints 0.7s after such a hand-in
-from `Database/Breadcrumbs.lua`, without the map's list. The table is QuestieDB's breadcrumb field
-(28), only pairs where the hand-in NPC starts the next quest and nothing else has to be done first.
+On Forever the NPC often does not reopen after a quest that **hides that NPC's next quest while it
+is in the log**: mostly breadcrumbs (quests that only send you to the NPC). Recorded 28 to 30
+December 2026: every missed next quest was one of these (163 Raven Hill, 164 Deliveries to Sven,
+165 The Hermit, 333 Harlan Needs a Resupply; it came more than 2s later, presumably when the player
+clicked again), and every other kind of chain reopened within 0.66s. Three breadcrumbs did reopen (2041, 3765,
+5261); why is not known, so the hint waits to see. `HintBehindBreadcrumb` hints 0.7s after such a
+hand-in if no window is open, from `Database/Breadcrumbs.lua`, without the map's list. The table is
+QuestieDB's `breadcrumbs` (28) and `disabledByQuest` (36) fields, only pairs where the hand-in NPC
+starts the next quest and nothing else has to be done first.
 
 The hold after a turn-in belongs to one NPC (`Services.NoteProgress` / `IsFollowUpExpected`).
 Offline coverage: `Tests/MissedSteps.lua`.
